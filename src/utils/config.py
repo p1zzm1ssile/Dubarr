@@ -76,6 +76,8 @@ TABS = {
     "sonarr": "Sonarr",
     "bazarr": "Bazarr",
     "jellyfin": "Jellyfin",
+    "emby": "Emby",
+    "plex": "Plex",
     "detection": "Language detection",
     "notifications": "Notifications",
 }
@@ -246,7 +248,7 @@ FIELDS = [
     # Libraries
     F("libraries", "libraries", "Libraries", "libraries", _default_libraries(), section="Libraries"),
 
-    # Radarr, Sonarr and Jellyfin
+    # Radarr, Sonarr, Bazarr, Jellyfin, Emby and Plex
     *[
         field
         for service, port, help_key in (
@@ -254,6 +256,9 @@ FIELDS = [
             ("sonarr", 8989, "Settings > General > Security in Sonarr"),
             ("bazarr", 6767, "Settings > General > Security in Bazarr"),
             ("jellyfin", 8096, "Dashboard > API Keys in Jellyfin"),
+            ("emby", 8096, "Settings > Advanced > API Keys in Emby"),
+            ("plex", 32400, "Your Plex token: in Plex Web, open any film's ... menu > Get Info > View XML, and copy "
+                            "what comes after X-Plex-Token= in the address of the page that opens"),
         )
         for field in (
             F(f"{service}_enabled", service, f"Use {service.capitalize()}", "bool",
@@ -262,7 +267,7 @@ FIELDS = [
             F(f"{service}_url", service, "Address", "text",
               env_str(f"{service.upper()}_URL", default=f"localhost:{port}"), section="Connection",
               help=f"IP address or hostname with port, e.g. 192.168.1.10:{port}"),
-            F(f"{service}_api_key", service, "API key", "secret", env_str(f"{service.upper()}_API_KEY"),
+            F(f"{service}_api_key", service, "Token" if service == "plex" else "API key", "secret", env_str(f"{service.upper()}_API_KEY"),
               section="Connection", help=help_key),
             F(f"{service}_path_map", service, "Folder mapping", "labels",
               env_str(f"{service.upper()}_PATH_MAP", default=""), section="Folders",
@@ -345,7 +350,7 @@ FIELDS = [
            "since anyone with it can send you notifications. Leave empty for none."),
     F("push_problems", "notifications", "When something goes wrong", "bool",
       env_bool("PUSH_PROBLEMS", default=True), section="What to send",
-      help="Files that couldn't be changed, Radarr, Sonarr, Bazarr or Jellyfin not answering, cleaned files "
+      help="Files that couldn't be changed, Radarr, Sonarr, Bazarr, Jellyfin, Emby or Plex not answering, cleaned files "
            "landing on an Unraid cache pool, and the recycle folder size limit emptying originals early. "
            "The same message isn't sent again within a day."),
     F("push_no_audio", "notifications", "When files with no audio turn up", "bool",
@@ -388,6 +393,7 @@ SECRET_KEYS = {f["key"] for f in FIELDS if f["type"] == "secret"}
 # address, or anyone with access could send it to a server of their choosing.
 SECRET_URLS = {
     "radarr_api_key": "radarr_url", "sonarr_api_key": "sonarr_url", "jellyfin_api_key": "jellyfin_url",
+    "emby_api_key": "emby_url", "plex_api_key": "plex_url",
     "bazarr_api_key": "bazarr_url", **HTTPS_ONLY_SECRETS,
 }
 
@@ -555,12 +561,13 @@ def resolve(raw):
     ]
     for service in ("radarr", "sonarr"):
         resolved[f"{service}_url"] = ensure_http(raw[f"{service}_url"]).rstrip("/") + "/api/v3"
-    resolved["jellyfin_url"] = ensure_http(raw["jellyfin_url"]).rstrip("/")
+    for service in ("jellyfin", "emby", "plex"):
+        resolved[f"{service}_url"] = ensure_http(raw[f"{service}_url"]).rstrip("/")
     resolved["bazarr_url"] = ensure_http(raw["bazarr_url"]).rstrip("/")
     resolved["whisper_url"] = ensure_http(raw["whisper_url"]).rstrip("/")
     resolved["ollama_url"] = ensure_http(raw["ollama_url"]).rstrip("/")
     resolved["ollama_model"] = raw["ollama_model"] or "qwen2.5:3b"
-    for service in ("radarr", "sonarr", "bazarr", "jellyfin"):
+    for service in ("radarr", "sonarr", "bazarr", "jellyfin", "emby", "plex"):
         try:
             resolved[f"{service}_paths"] = parse_path_map(raw[f"{service}_path_map"])
         except ValueError:

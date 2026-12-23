@@ -25,7 +25,7 @@ from core.probe import find_sidecars
 from core.swap import SwapError
 from core.tagging import TEXT_SUBTITLES, TagError, audio_sample, subtitle_lines, subtitle_stills
 from services import push
-from services.connections import Arr, Bazarr, Jellyfin, ServiceError, webhook_paths
+from services.connections import Arr, Bazarr, Emby, Jellyfin, Plex, ServiceError, webhook_paths
 from utils.languages import LANGUAGES, name, normalise
 from utils.logger import logger
 from utils.paths import to_local
@@ -685,10 +685,10 @@ def test_connection(target, values):
             how = push.send(cfg.push_url, "Dubarr", "Test notification: Dubarr can reach you.",
                             timeout=cfg.request_timeout)
             return {"ok": True, "message": f"Sent a test notification ({'ntfy' if how == 'ntfy' else how.capitalize()})"}
-        if target not in ("radarr", "sonarr", "bazarr", "jellyfin"):
+        if target not in ("radarr", "sonarr", "bazarr", "jellyfin", "emby", "plex"):
             return {"ok": False, "message": "Unknown service"}
         if not getattr(cfg, f"{target}_api_key"):
-            return {"ok": False, "message": "Enter the API key first"}
+            return {"ok": False, "message": f"Enter the {'token' if target == 'plex' else 'API key'} first"}
         if target == "bazarr":
             bazarr = Bazarr(cfg)
             version = bazarr.version()
@@ -704,8 +704,21 @@ def test_connection(target, values):
                                                 f"removes: {'; '.join(clashes)}. Remove those languages in Bazarr, "
                                                 "or add them to Dubarr's subtitle languages"}
             return {"ok": True, "message": f"{message}. Its language profiles match Dubarr's"}
-        if target == "jellyfin":
-            return {"ok": True, "message": f"Connected to Jellyfin {Jellyfin(cfg).version()}"}
+        if target in ("jellyfin", "emby"):
+            server = (Jellyfin if target == "jellyfin" else Emby)(cfg)
+            return {"ok": True, "message": f"Connected to {server.name} {server.version()}"}
+        if target == "plex":
+            plex = Plex(cfg)
+            version = plex.version()
+            libraries = plex.sections()
+            missing = [lib["path"] for lib in cfg.library_list if not plex.holds(lib["path"])]
+            message = f"Connected to Plex {version} ({len(libraries)} libraries)"
+            if missing:
+                return {"ok": False, "message": f"{message}, but none of them holds {', '.join(missing)}, so Plex "
+                                                "wouldn't be told about changes there. If Plex sees those files under "
+                                                "another folder, add a Folder mapping below, e.g. "
+                                                "/data/media/movies=/movies"}
+            return {"ok": True, "message": message}
         arr = Arr(target, cfg)
         version = arr.version()
         what = "movies" if target == "radarr" else "series"

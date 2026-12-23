@@ -18,7 +18,7 @@ from core.probe import PROBE_VERSION, MediaInfo, ProbeError, find_sidecars, prob
 from core.remux import RemuxError, remux, supported, temp_path
 from core.store import Store
 from services import push as pushes
-from services.connections import Arr, Bazarr, Jellyfin, ServiceError
+from services.connections import Arr, Bazarr, Emby, Jellyfin, Plex, ServiceError
 from utils.languages import LANGUAGES, name, normalise
 from utils.logger import logger
 from utils.paths import inside
@@ -174,6 +174,7 @@ class Engine:
         self.notify_quiet = NOTIFY_QUIET_SECONDS
         self.detect_pause = DETECT_PAUSE_SECONDS
         self._services = {}
+        self._plex_unheld = set()  # Dubarr's libraries no Plex library holds, already said
         self._unreachable = {}  # Radarr, Sonarr or Jellyfin: when to try asking them again
         self._alerts = []       # problems with the other apps, newest last, shown as pop-ups in the web UI
         self._alert_id = 0
@@ -1540,7 +1541,7 @@ class Engine:
         for message in swap.recover(self.store):
             logger.warning(message)
 
-    # Radarr, Sonarr and Jellyfin
+    # Radarr, Sonarr, Bazarr, Jellyfin, Emby and Plex
 
     def _service(self, kind):
         if not getattr(config, f"{kind}_enabled") or not getattr(config, f"{kind}_api_key"):
@@ -1548,12 +1549,12 @@ class Engine:
         key = (kind, getattr(config, f"{kind}_url"), getattr(config, f"{kind}_api_key"),
                tuple(getattr(config, f"{kind}_paths")), config.request_timeout)
         if self._services.get(kind, (None,))[0] != key:
-            made = {"jellyfin": Jellyfin, "bazarr": Bazarr}.get(kind)
+            made = {"jellyfin": Jellyfin, "emby": Emby, "plex": Plex, "bazarr": Bazarr}.get(kind)
             self._services[kind] = (key, made(config) if made else Arr(kind, config))
         return self._services[kind][1]
 
     def notify(self, path):
-        """Ask Radarr or Sonarr, Bazarr and Jellyfin to read the changed file again. Done in its own thread, so a
+        """Ask Radarr or Sonarr, Bazarr, Jellyfin, Emby and Plex to read the changed file again. Done in its own thread, so a
         slow answer doesn't hold up the job: the next file can start straight away."""
         with self._notices_ready:
             if path not in self._notices:
@@ -1628,13 +1629,39 @@ class Engine:
                 if self._down(kind, e):
                     logger.warning(f"Couldn't ask {arr.name} to rescan: {e}")
         self._tell_bazarr(path, found, done)
-        jellyfin = self._service("jellyfin")
-        if jellyfin and time.time() >= self._unreachable.get("jellyfin", 0):
+        for kind in ("jellyfin", "emby", "plex"):
+            server = self._service(kind)
+            if not server or time.time() < self._unreachable.get(kind, 0):
+                continue
             try:
-                jellyfin.updated(path)
+                if kind == "plex":
+                    # Plex scans a folder, so a season's episodes changed together need only one scan
+                    folder = server.folder(path)
+                    if ("plex", folder) in done:
+                        continue
+                    done.add(("plex", folder))
+                    library = server.updated(path)
+                    if library:
+                        logger.info(f"Asked Plex to scan {folder} in its {library} library")
+                    else:
+                        self._plex_missing(path, folder)
+                else:
+                    server.updated(path)
             except ServiceError as e:
-                if self._down("jellyfin", e):
-                    logger.warning(f"Couldn't tell Jellyfin about the change: {e}")
+                if self._down(kind, e):
+                    logger.warning(f"Couldn't tell {server.name} about the change: {e}")
+
+    def _plex_missing(self, path, folder):
+        """No Plex library holds a changed file. Said once for each of Dubarr's libraries, as it's usually a
+        missing Folder mapping that applies to all of it."""
+        library = (self.library_for(path) or {}).get("path", folder)
+        if library in self._plex_unheld:
+            return
+        self._plex_unheld.add(library)
+        message = (f"No Plex library holds {folder}, so Plex isn't told when files in {library} change. If Plex sees "
+                   "them under another folder, add a Folder mapping in Settings > Plex")
+        logger.warning(message)
+        self.alert("Plex", message)
 
     def _tell_bazarr(self, path, found, done=None):
         """Ask Bazarr to look at the film again and, if it's been left without subtitles in your languages,
