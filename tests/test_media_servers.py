@@ -28,6 +28,25 @@ SECTIONS = {"MediaContainer": {"Directory": [
 ]}}
 
 
+def video(key, file):
+    return {"ratingKey": key, "Media": [{"Part": [{"file": file}]}]}
+
+
+# Plex's "By folder" view: each folder lists its folders and films
+FOLDERS = {
+    "/library/sections/1/folder": {"Metadata": [
+        {"title": "Film (2020)", "key": "/library/sections/1/folder?parent=101"}]},
+    "/library/sections/1/folder?parent=101": {"Metadata": [
+        video("500", "/data/media/movies/Film (2020)/Film (2020).mkv")]},
+    "/library/sections/2/folder": {"Directory": [{"title": "Show", "key": "/library/sections/2/folder?parent=201"}]},
+    "/library/sections/2/folder?parent=201": {"Directory": [
+        {"title": "Season 01", "key": "/library/sections/2/folder?parent=202"}]},
+    "/library/sections/2/folder?parent=202": {"Metadata": [
+        video("601", "/data/media/tv/Show/Season 01/Show S01E01.mkv"),
+        video("602", "/data/media/tv/Show/Season 01/Show S01E02.mkv")]},
+}
+
+
 @pytest.fixture
 def servers(monkeypatch):
     calls = []
@@ -38,6 +57,9 @@ def servers(monkeypatch):
             return FakeResponse(SECTIONS)
         if url.endswith("/identity"):
             return FakeResponse({"MediaContainer": {"version": "1.41.3"}})
+        for suffix, answer in FOLDERS.items():
+            if url.endswith(suffix):
+                return FakeResponse({"MediaContainer": answer})
         if url.endswith("/System/Info"):
             return FakeResponse({"Version": "4.8.10"})
         return FakeResponse({})
@@ -71,6 +93,16 @@ def test_plex_scans_the_folder_of_a_changed_file(servers):
         ("/library/sections/2/refresh", {"path": "/data/media/tv/Show/Season 01"}),
     ]
     assert all(h["X-Plex-Token"] == "plextoken" for m, u, h, p, j in servers if "plex" in u)
+    # Each file is then analyzed, since a scan doesn't always read the tracks of a file changed in place
+    assert [u.split("32400", 1)[1] for m, u, h, p, j in servers if m == "PUT"] == [
+        "/library/metadata/500/analyze", "/library/metadata/601/analyze", "/library/metadata/602/analyze"]
+
+
+def test_a_file_plex_does_not_list_yet_is_left_to_the_scan(servers):
+    engine = Engine(Store(":memory:"))
+    engine.notify_now("/movies/New Film (2024)/New Film (2024).mkv")
+    assert scans(servers) == [("/library/sections/1/refresh", {"path": "/data/media/movies/New Film (2024)"})]
+    assert not [u for m, u, h, p, j in servers if m == "PUT"]
 
 
 def test_a_folder_plex_does_not_hold_is_said_once(servers):
@@ -78,6 +110,7 @@ def test_a_folder_plex_does_not_hold_is_said_once(servers):
     engine.notify_now("/anime/Show/Show S01E01.mkv")
     engine.notify_now("/anime/Show/Show S01E02.mkv")
     assert scans(servers) == []
+    assert not [u for m, u, h, p, j in servers if m == "PUT" or "/folder" in u]
     alerts = [a for a in engine.alerts() if a["service"] == "Plex"]
     assert len(alerts) == 1 and "/anime" in alerts[0]["message"]
 

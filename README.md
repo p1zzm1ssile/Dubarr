@@ -95,7 +95,7 @@ All optional, under Settings:
 
 - **Rescans:** add the address and API key, and Dubarr asks them to rescan each file it changes. Typing a key turns the connection on.
 
-- **Plex:** add the address (port 32400) and your Plex token, and after each change Dubarr asks Plex to scan the folder the file is in, so the new tracks show up straight away. Without it, Plex keeps the old tracks until its next scan: *Refresh metadata* doesn't read them again, though *Analyze* does. If Plex sees your files under another folder, add a Folder mapping; Test connection says which of Dubarr's libraries no Plex library holds.
+- **Plex:** add the address (port 32400) and your Plex token, and after each change Dubarr asks Plex to scan the folder the file is in and to Analyze the file, so the new tracks show up straight away. Without it, Plex keeps the old tracks until its next scan: *Refresh metadata* doesn't read them again, though *Analyze* does. If Plex sees your files under another folder, add a Folder mapping; Test connection says which of Dubarr's libraries no Plex library holds.
 - **Check new imports straight away:** in Radarr or Sonarr, Settings > Connect > + > Webhook, tick *On Import* and *On Upgrade*, method POST, and paste the address shown on Dubarr's Radarr or Sonarr settings tab. Without it, new files are picked up at the next scheduled scan.
 - **Different folders:** if Radarr sees `/data/media/movies` where Dubarr sees `/movies`, set the folder mapping to `/data/media/movies=/movies`. With the TRaSH layout, Sonarr usually has two root folders, so it needs both: `/data/media/tv=/tv, /data/media/anime=/anime`. A missing mapping pops up after a scan with the one Dubarr suggests.
 

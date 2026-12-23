@@ -1635,21 +1635,31 @@ class Engine:
                 continue
             try:
                 if kind == "plex":
-                    # Plex scans a folder, so a season's episodes changed together need only one scan
-                    folder = server.folder(path)
-                    if ("plex", folder) in done:
-                        continue
-                    done.add(("plex", folder))
-                    library = server.updated(path)
-                    if library:
-                        logger.info(f"Asked Plex to scan {folder} in its {library} library")
-                    else:
-                        self._plex_missing(path, folder)
+                    self._tell_plex(server, path, done)
                 else:
                     server.updated(path)
             except ServiceError as e:
                 if self._down(kind, e):
                     logger.warning(f"Couldn't tell {server.name} about the change: {e}")
+
+    def _tell_plex(self, plex, path, done):
+        """Scan the folder (once per folder, so a season changed together is one scan), then Analyze the file
+        itself: a scan alone doesn't always make Plex read the tracks of a file changed under the same name."""
+        folder = plex.folder(path)
+        if ("plex-missing", folder) in done:
+            return
+        if ("plex", folder) not in done:
+            done.add(("plex", folder))
+            library = plex.updated(path)
+            if not library:
+                done.add(("plex-missing", folder))
+                self._plex_missing(path, folder)
+                return
+            logger.info(f"Asked Plex to scan {folder} in its {library} library")
+        if plex.analyze(path):
+            logger.info(f"Asked Plex to analyze {path}")
+        else:
+            logger.info(f"Plex doesn't list {path} yet, so its scan will pick up the change")
 
     def _plex_missing(self, path, folder):
         """No Plex library holds a changed file. Said once for each of Dubarr's libraries, as it's usually a

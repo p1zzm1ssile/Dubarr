@@ -503,6 +503,48 @@ class Plex:
         self._request("GET", f"/library/sections/{section['key']}/refresh", params={"path": posixpath.dirname(remote)})
         return section["title"]
 
+    def _entries(self, path, params=None):
+        answer = (self._request("GET", path, params=params) or {}).get("MediaContainer") or {}
+        return list(answer.get("Directory") or []) + list(answer.get("Metadata") or [])
+
+    def find_item(self, local_path):
+        """Plex's id (ratingKey) for a file, found by walking the library's folders the way Plex's "By folder" view
+        does, a folder at a time, so a big library isn't read whole. None if Plex doesn't list it (yet)."""
+        remote = posixpath.normpath(to_remote(local_path, self.paths))
+        section = self._section(remote)
+        if not section:
+            return None
+        root = max((f for f in section["folders"] if f and inside(remote, f)), key=len)
+        names = posixpath.relpath(remote, root).split("/")
+        entries = self._entries(f"/library/sections/{section['key']}/folder")
+        if len(section["folders"]) > 1:
+            # A library with several folders lists each of them first
+            top = [e for e in entries if e.get("title") in (root, posixpath.basename(root))]
+            if not top:
+                return None
+            entries = self._entries(top[0]["key"])
+        for depth, folder_name in enumerate(names):
+            if depth == len(names) - 1:
+                for e in entries:
+                    files = [part.get("file") for media in e.get("Media") or [] for part in media.get("Part") or []]
+                    if e.get("ratingKey") and remote in [posixpath.normpath(f) for f in files if f]:
+                        return str(e["ratingKey"])
+                return None
+            folders = [e for e in entries if e.get("title") == folder_name and "folder" in str(e.get("key", ""))]
+            if not folders:
+                return None
+            entries = self._entries(folders[0]["key"])
+        return None
+
+    def analyze(self, local_path):
+        """Ask Plex to read a file's audio and subtitle tracks again, as its Analyze menu item does. A folder scan
+        doesn't always do this for a file changed under the same name. Returns whether Plex was asked."""
+        item = self.find_item(local_path)
+        if not item:
+            return False
+        self._request("PUT", f"/library/metadata/{item}/analyze")
+        return True
+
 
 def webhook_paths(payload: dict, kind: str):
     """The files in a Radarr or Sonarr "On Import" webhook, as they see them."""

@@ -2,7 +2,7 @@
 
 ## 0.9.9
 
-- **Plex and Emby are told about changes.** New Settings > Plex and Settings > Emby tabs. After Dubarr changes a file, it asks Plex to scan the folder the file is in (once per folder, so a season counts once), and tells Emby the file changed, as it already did for Jellyfin. The new audio and subtitle tracks then show up straight away. Before, Plex kept showing the old tracks until its next library scan, and *Refresh metadata* doesn't read them again (#46). Each has a Folder mapping for when it sees your files under another folder. Plex's Test connection says which of Dubarr's libraries no Plex library holds, and if a changed file isn't in any Plex library, Dubarr says so once as a pop-up.
+- **Plex and Emby are told about changes.** New Settings > Plex and Settings > Emby tabs. After Dubarr changes a file, it asks Plex to scan the folder the file is in (once per folder, so a season counts once) and then to Analyze the file itself, since a scan doesn't always re-read the tracks of a file changed under the same name. It tells Emby the file changed, as it already did for Jellyfin. The new audio and subtitle tracks then show up straight away. Before, Plex kept showing the old tracks until its next library scan, and *Refresh metadata* doesn't read them again (#46). Each has a Folder mapping for when it sees your files under another folder. Plex's Test connection says which of Dubarr's libraries no Plex library holds, and if a changed file isn't in any Plex library, Dubarr says so once as a pop-up.
 - **Typing an API key turns the connection on.** On the Radarr, Sonarr, Bazarr, Jellyfin, Emby and Plex tabs, typing a key (or Plex token) ticks *Use ...*, so a service is used as soon as it's set up.
 
 ## 0.9.8
