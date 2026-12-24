@@ -11,7 +11,7 @@ It's built to be safe to leave running:
 - **Swap only after a check.** The cleaned copy is written next to the original and checked (same video, same length, exactly the planned tracks) before it takes the original's place.
 - **Recycle folder with restore.** Originals are kept for 7 days (you choose). Restore one file, or a whole batch, from the History page.
 - **Waits for seeding.** Hardlinked files, which are usually still seeding, are skipped until the torrent is gone, so a film is never stored twice.
-- **Tells everyone.** After a change, Radarr, Sonarr and Jellyfin are asked to rescan the file.
+- **Tells everyone.** After a change, Radarr, Sonarr, Jellyfin, Emby and Plex are asked to read the file again.
 
 ## What it keeps and removes
 
@@ -85,7 +85,7 @@ docker run -d --name dubarr \
 
 Every setting is in the web UI. To pre-fill them on first start, see `.env.tmpl` for the environment variables.
 
-## Radarr, Sonarr, Bazarr and Jellyfin
+## Radarr, Sonarr, Bazarr, Jellyfin, Emby and Plex
 
 All optional, under Settings:
 
@@ -93,7 +93,9 @@ All optional, under Settings:
 
 - **Only Bazarr's subtitles:** Settings > Bazarr > *Subtitle files Bazarr didn't download* can list subtitle files beside your films that Bazarr didn't download (ones that came with the release, say), for you to remove from the Dashboard, or remove them by themselves. Bazarr's history says which are its own; anything Bazarr doesn't look after is left alone.
 
-- **Rescans:** add the address and API key, and Dubarr asks them to rescan each file it changes.
+- **Rescans:** add the address and API key, and Dubarr asks them to rescan each file it changes. Typing a key turns the connection on.
+
+- **Plex:** add the address (port 32400) and your Plex token, and after each change Dubarr asks Plex to scan the folder the file is in and to Analyze the file, so the new tracks show up straight away. Without it, Plex keeps the old tracks until its next scan: *Refresh metadata* doesn't read them again, though *Analyze* does. If Plex sees your files under another folder, add a Folder mapping; Test connection says which of Dubarr's libraries no Plex library holds.
 - **Check new imports straight away:** in Radarr or Sonarr, Settings > Connect > + > Webhook, tick *On Import* and *On Upgrade*, method POST, and paste the address shown on Dubarr's Radarr or Sonarr settings tab. Without it, new files are picked up at the next scheduled scan.
 - **Different folders:** if Radarr sees `/data/media/movies` where Dubarr sees `/movies`, set the folder mapping to `/data/media/movies=/movies`. With the TRaSH layout, Sonarr usually has two root folders, so it needs both: `/data/media/tv=/tv, /data/media/anime=/anime`. A missing mapping pops up after a scan with the one Dubarr suggests.
 

@@ -31,7 +31,7 @@ def library(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "active_from", 0)
     monkeypatch.setattr(config, "active_until", 0)
     monkeypatch.setattr(config, "max_changes_per_pass", 25)
-    for kind in ("radarr", "sonarr", "jellyfin"):
+    for kind in ("radarr", "sonarr", "jellyfin", "emby", "plex"):
         monkeypatch.setattr(config, f"{kind}_enabled", False)
     return root
 

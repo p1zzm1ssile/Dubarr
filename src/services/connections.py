@@ -1,4 +1,4 @@
-"""Radarr, Sonarr, Bazarr and Jellyfin: tell them to look at a file again after Dubarr changes it, and have
+"""Radarr, Sonarr, Bazarr, Jellyfin, Emby and Plex: tell them to look at a file again after Dubarr changes it, and have
 Radarr or Sonarr replace a file that can't be fixed."""
 
 import os
@@ -351,31 +351,36 @@ class Bazarr:
 
 
 class Jellyfin:
+    kind = "jellyfin"
+    name = "Jellyfin"
+
     def __init__(self, cfg):
-        self.name = "Jellyfin"
-        self.url = cfg.jellyfin_url
-        self.api_key = cfg.jellyfin_api_key
-        self.paths = cfg.jellyfin_paths
+        self.url = getattr(cfg, f"{self.kind}_url")
+        self.api_key = getattr(cfg, f"{self.kind}_api_key")
+        self.paths = getattr(cfg, f"{self.kind}_paths")
         self.timeout = cfg.request_timeout
         self._items = None
         self._loaded = 0
         self._user = None
         self._lock = threading.Lock()
 
+    def _headers(self):
+        return {"Authorization": f'MediaBrowser Token="{self.api_key}"'}
+
     def _request(self, method, path, **kwargs):
-        headers = {"Authorization": f'MediaBrowser Token="{self.api_key}"'}
         try:
-            response = requests.request(method, self.url + path, headers=headers, timeout=self.timeout, **kwargs)
+            response = requests.request(method, self.url + path, headers=self._headers(), timeout=self.timeout,
+                                        **kwargs)
             response.raise_for_status()
             return response.json() if response.content else None
         except (requests.RequestException, ValueError) as e:
-            raise _error(e, "Jellyfin")
+            raise _error(e, self.name)
 
     def version(self):
         return self._request("GET", "/System/Info").get("Version", "")
 
     def updated(self, local_path):
-        """Tell Jellyfin a file changed, so it reads its tracks again."""
+        """Tell Jellyfin (or Emby) a file changed, so it reads its tracks again."""
         self._request("POST", "/Library/Media/Updated", json={
             "Updates": [{"Path": to_remote(local_path, self.paths), "UpdateType": "Modified"}]})
 
@@ -420,6 +425,125 @@ class Jellyfin:
         self._request("POST", f"/Items/{match['id']}", json=item)
         match["tags"].append(label)
         return match["title"]
+
+
+class Emby(Jellyfin):
+    """Jellyfin started as a copy of Emby, so telling it about a changed file works the same way. Tags aren't
+    set in Emby: it keeps them in a different shape."""
+    kind = "emby"
+    name = "Emby"
+
+    def _headers(self):
+        return {"X-Emby-Token": self.api_key}
+
+    def add_tag(self, local_path, label):
+        return None
+
+
+class Plex:
+    """Plex only reads a file's tracks again when a scan finds the file changed: "Refresh metadata" doesn't. So
+    after a change Dubarr asks Plex to scan just the folder the file is in."""
+    kind = "plex"
+    name = "Plex"
+
+    def __init__(self, cfg):
+        self.url = cfg.plex_url
+        self.token = cfg.plex_api_key
+        self.paths = cfg.plex_paths
+        self.timeout = cfg.request_timeout
+        self._sections = None
+        self._loaded = 0
+        self._lock = threading.Lock()
+
+    def _request(self, method, path, **kwargs):
+        headers = {"X-Plex-Token": self.token, "Accept": "application/json"}
+        try:
+            response = requests.request(method, self.url + path, headers=headers, timeout=self.timeout, **kwargs)
+            response.raise_for_status()
+            return response.json() if response.content else None
+        except (requests.RequestException, ValueError) as e:
+            raise ServiceError(str(_error(e, self.name)).replace("API key", "token"))
+
+    def version(self):
+        return ((self._request("GET", "/identity") or {}).get("MediaContainer") or {}).get("version", "")
+
+    def sections(self):
+        """Every library, as {key, title, folders}. Kept for 10 minutes."""
+        with self._lock:
+            if self._sections is None or time.time() - self._loaded > CACHE_SECONDS:
+                answer = (self._request("GET", "/library/sections") or {}).get("MediaContainer") or {}
+                self._sections = [{"key": str(d.get("key")), "title": d.get("title", ""),
+                                   "folders": [loc.get("path") or "" for loc in d.get("Location") or []]}
+                                  for d in answer.get("Directory") or []]
+                self._loaded = time.time()
+            return self._sections
+
+    def _section(self, remote):
+        matches = [(len(folder), section) for section in self.sections() for folder in section["folders"]
+                   if folder and inside(remote, folder)]
+        return max(matches, key=lambda m: m[0])[1] if matches else None
+
+    def holds(self, local_folder):
+        """Whether a Plex library covers any of this folder of Dubarr's (or the folder sits inside one)."""
+        remote = posixpath.normpath(to_remote(local_folder, self.paths))
+        return any(folder and (inside(remote, folder) or inside(folder, remote))
+                   for section in self.sections() for folder in section["folders"])
+
+    def folder(self, local_path):
+        """The folder a file is in, as Plex sees it: what's scanned after a change."""
+        return posixpath.dirname(posixpath.normpath(to_remote(local_path, self.paths)))
+
+    def updated(self, local_path):
+        """Ask Plex to scan the folder a changed file is in, so it reads its tracks again. Returns the library's
+        name, or None if no Plex library holds that folder."""
+        remote = posixpath.normpath(to_remote(local_path, self.paths))
+        section = self._section(remote)
+        if not section:
+            return None
+        self._request("GET", f"/library/sections/{section['key']}/refresh", params={"path": posixpath.dirname(remote)})
+        return section["title"]
+
+    def _entries(self, path, params=None):
+        answer = (self._request("GET", path, params=params) or {}).get("MediaContainer") or {}
+        return list(answer.get("Directory") or []) + list(answer.get("Metadata") or [])
+
+    def find_item(self, local_path):
+        """Plex's id (ratingKey) for a file, found by walking the library's folders the way Plex's "By folder" view
+        does, a folder at a time, so a big library isn't read whole. None if Plex doesn't list it (yet)."""
+        remote = posixpath.normpath(to_remote(local_path, self.paths))
+        section = self._section(remote)
+        if not section:
+            return None
+        root = max((f for f in section["folders"] if f and inside(remote, f)), key=len)
+        names = posixpath.relpath(remote, root).split("/")
+        entries = self._entries(f"/library/sections/{section['key']}/folder")
+        if len(section["folders"]) > 1:
+            # A library with several folders lists each of them first
+            top = [e for e in entries if e.get("title") in (root, posixpath.basename(root))]
+            if not top:
+                return None
+            entries = self._entries(top[0]["key"])
+        for depth, folder_name in enumerate(names):
+            if depth == len(names) - 1:
+                for e in entries:
+                    files = [part.get("file") for media in e.get("Media") or [] for part in media.get("Part") or []]
+                    if e.get("ratingKey") and remote in [posixpath.normpath(f) for f in files if f]:
+                        return str(e["ratingKey"])
+                return None
+            folders = [e for e in entries if e.get("title") == folder_name and "folder" in str(e.get("key", ""))]
+            if not folders:
+                return None
+            entries = self._entries(folders[0]["key"])
+        return None
+
+    def analyze(self, local_path):
+        """Ask Plex to read a file's audio and subtitle tracks again, as its Analyze menu item does. A folder scan
+        doesn't always do this for a file changed under the same name. Returns whether Plex was asked."""
+        item = self.find_item(local_path)
+        if not item:
+            return False
+        self._request("PUT", f"/library/metadata/{item}/analyze")
+        return True
 
 
 def webhook_paths(payload: dict, kind: str):

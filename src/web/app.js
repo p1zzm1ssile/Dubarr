@@ -1119,7 +1119,7 @@ function recycleStat(r) {
 // The section on each tab that gets a Test connection button, and what it tests
 const TESTABLE = {
   radarr: { Connection: "radarr" }, sonarr: { Connection: "sonarr" }, bazarr: { Connection: "bazarr" },
-  jellyfin: { Connection: "jellyfin" }, detection: { "Audio: Whisper": "whisper", Subtitles: "ollama" },
+  jellyfin: { Connection: "jellyfin" }, emby: { Connection: "emby" }, plex: { Connection: "plex" }, detection: { "Audio: Whisper": "whisper", Subtitles: "ollama" },
   notifications: { "Where to": "push" },
 };
 
@@ -1129,6 +1129,8 @@ const TAB_INTRO = {
   sonarr: "Optional. After changing an episode, Dubarr asks Sonarr to rescan the series, so Sonarr shows the new tracks and size.",
   bazarr: "Optional. After changing a film, Dubarr asks Bazarr to look at it again straight away, and to search for subtitles if the change left none in your languages. Test connection also checks Bazarr's language profiles: a language Bazarr downloads but Dubarr removes would keep coming back.",
   jellyfin: "Optional. After changing a file, Dubarr tells Jellyfin, so the audio and subtitle menus update without a full library scan.",
+  emby: "Optional. After changing a file, Dubarr tells Emby, so the audio and subtitle menus update without a full library scan.",
+  plex: "Optional. After changing a file, Dubarr asks Plex to scan the folder it's in and Analyze the file, so Plex shows the new audio and subtitle tracks straight away. Without this, Plex keeps showing the old tracks until its next library scan, and Refresh metadata doesn't re-read them (Analyze does).",
   notifications: "Optional. Sends a notification to your phone when something needs you, so you don't have to keep the web UI open. Install the ntfy app and subscribe to a topic only you know, or use Gotify or a Discord webhook. Test connection sends a test notification.",
   detection: "Optional. Adds a Detect button to tracks under Listen & tag, which suggests their language. A suggestion is never saved until you choose it and press Save tags. For Whisper, run the whisper-asr-webservice container (onerahmet/openai-whisper-asr-webservice) with ASR_MODEL=small on a CPU, base on a low-power box, or medium or large-v3 with a GPU. Never a .en model: those only know English, so they can't tell languages apart. Ollama's Test connection checks the model is pulled.",
 };
@@ -1172,10 +1174,12 @@ async function showSettings(tab, savedMessage) {
     section.fields.push(field);
   }
 
+  const inputs = {};
   const content = sections.map((section) => {
     const rendered = section.fields.map((f) => {
       const input = fieldInput(f, settings.values[f.key], markDirty);
       getters[f.key] = input.get;
+      inputs[f.key] = input;
       return input;
     });
     const wide = section.fields.some((f) => f.type === "libraries");
@@ -1184,6 +1188,10 @@ async function showSettings(tab, savedMessage) {
       el("div", { class: wide ? "" : "grid-2" }, rendered.map((r) => r.node)),
       TESTABLE[tab] && TESTABLE[tab][section.title] ? testButton(TESTABLE[tab][section.title]) : null);
   });
+
+  // Typing an API key or token turns the connection on, so a service is used as soon as it's set up
+  const use = inputs[`${tab}_enabled`], key = inputs[`${tab}_api_key`];
+  if (use && key) key.input.addEventListener("input", () => { if (key.input.value) use.input.checked = true; });
 
   if (TAB_INTRO[tab]) content.unshift(el("p", { class: "muted", text: TAB_INTRO[tab] }));
   if (tab === "radarr" || tab === "sonarr") content.push(webhookPanel(tab));
