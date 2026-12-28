@@ -1,4 +1,4 @@
-loguru
-python-dotenv
-requests
-py3langid
+loguru==0.8.0
+python-dotenv==1.2.5
+requests==2.34.2
+py3langid==0.4.0
