@@ -172,7 +172,9 @@ def tag_mkv(info: MediaInfo, changes: dict):
     """Set the language of MKV tracks in place."""
     check_ids(info, mkvmerge_ids(info.path))
     result = _run(["mkvmerge", "-J", info.path], timeout=120)
-    numbers = {t["id"]: t["properties"].get("number") for t in json.loads(result.stdout).get("tracks", [])}
+    tracks = json.loads(result.stdout).get("tracks", [])
+    numbers = {t["id"]: t["properties"].get("number") for t in tracks}
+    uids = {t["id"]: t["properties"].get("uid") for t in tracks}
     command = ["mkvpropedit", "--quiet", info.path]
     for index, code in sorted(changes.items()):
         if not numbers.get(index):
@@ -181,6 +183,52 @@ def tag_mkv(info: MediaInfo, changes: dict):
     result = _run(command, timeout=300)
     if result.returncode >= 2:
         raise TagError((result.stdout or result.stderr or "mkvpropedit failed").strip().splitlines()[-1])
+    fix_language_tags(info.path, {str(uids[i]): bibliographic(code) for i, code in changes.items() if uids.get(i)})
+
+
+def fix_language_tags(path, codes):
+    """Some files also carry a LANGUAGE tag for a track in their Tags, saying "und". ffprobe, Jellyfin and Dubarr
+    read that over the language in the track's header, so setting the header alone changed nothing: the track
+    still read as unknown and came back on the list, however often it was tagged. Those tags are set to the new
+    language too. codes is {track UID: code}. The rest of the tags are kept as they are."""
+    import tempfile
+    import xml.etree.ElementTree as ET
+    if not codes:
+        return
+    folder = tempfile.mkdtemp(prefix="dubarr-tags-")
+    try:
+        extracted = os.path.join(folder, "tags.xml")
+        result = _run(["mkvextract", path, "tags", extracted], timeout=120)
+        if result.returncode >= 2 or not os.path.exists(extracted) or not os.path.getsize(extracted):
+            return  # no tags at all, so nothing can override the header
+        try:
+            tree = ET.parse(extracted)
+        except ET.ParseError:
+            return
+        changed = False
+        for tag in tree.getroot().iter("Tag"):
+            targets = [t.text.strip() for t in tag.iter("TrackUID") if t.text]
+            code = next((codes[t] for t in targets if t in codes), None)
+            if not code:
+                continue
+            for simple in tag.iter("Simple"):
+                name_ = simple.find("Name")
+                value = simple.find("String")
+                if name_ is not None and (name_.text or "").strip().upper() == "LANGUAGE" and value is not None \
+                        and value.text != code:
+                    value.text = code
+                    changed = True
+        if not changed:
+            return
+        fixed = os.path.join(folder, "fixed.xml")
+        tree.write(fixed, encoding="utf-8", xml_declaration=True)
+        result = _run(["mkvpropedit", "--quiet", path, "--tags", f"all:{fixed}"], timeout=300)
+        if result.returncode >= 2:
+            raise TagError("Set the language, but couldn't fix the file's LANGUAGE tag, which still says otherwise: "
+                           + (result.stdout or result.stderr or "mkvpropedit failed").strip().splitlines()[-1])
+    finally:
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 # MP4 boxes holding a track's language: moov > trak > mdia > mdhd, with hdlr saying what kind of track it is

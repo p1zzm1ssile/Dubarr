@@ -620,3 +620,24 @@ def test_detect_all_again_listens_elsewhere_and_keeps_the_surer_answer(library, 
     assert [r["path"] for r, _ in engine.redetectable(80)] == [other]
     engine.redetect(80)
     assert parts[-1] == 6
+
+
+@needs_tools
+def test_a_language_tag_in_the_files_tags_is_set_too(library, engine, tmp_path):
+    """Some files say "und" in a LANGUAGE tag as well as in the track header, and that tag wins when the file is
+    read, so a track tagged by setting the header alone kept reading as unknown and came back on the list."""
+    import json as json_
+    import subprocess
+    film = make_video(str(library / "lt.mkv"), audio=("eng", ""))
+    uid = json_.loads(subprocess.run(["mkvmerge", "-J", film], capture_output=True, text=True).stdout)["tracks"][2]["properties"]["uid"]
+    xml = tmp_path / "tags.xml"
+    xml.write_text(f'<?xml version="1.0"?><Tags><Tag><Targets><TrackUID>{uid}</TrackUID></Targets>'
+                   '<Simple><Name>LANGUAGE</Name><String>und</String></Simple>'
+                   '<Simple><Name>ENCODER</Name><String>kept</String></Simple></Tag></Tags>')
+    subprocess.run(["mkvpropedit", "-q", film, "--tags", f"all:{xml}"], check=True)
+    engine.scan()
+    engine.tag(film, {2: "fra"})
+    assert audio_languages(engine, film) == ["eng", "fra"]
+    out = tmp_path / "out.xml"
+    subprocess.run(["mkvextract", film, "tags", str(out)], check=True)
+    assert "kept" in out.read_text() and "fre" in out.read_text()

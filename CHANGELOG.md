@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2
+
+- **Tags now stick on every MKV.** Some files carry a second LANGUAGE tag for a track, saying "und", besides the language in the track's header. Dubarr, ffprobe and Jellyfin read that tag over the header, so tagging the track, by hand, with Use suggestions, Accept all or automatically, changed only the header: the track still read as unknown, came straight back on the untagged list and was tagged again and again (Chuck and Heroes were tagged every 10 minutes). Dubarr now sets that tag to the new language too, keeping the rest of the file's tags. It also reads every tag back after writing it: one that didn't take is shown as an error on the file, not logged as done.
+
 ## 0.10.1
 
 - **The web UI no longer freezes during a scan.** Every 10 minutes Dubarr fetched Bazarr's whole history again, which takes minutes on a big one, and the Dashboard list waited for it. The page kept asking every few seconds while the old requests hung, until the browser had no connections left to Dubarr and every page stayed blank, Logs included. Bazarr's history and language profiles are now fetched in the background, the web UI shows the last copy meanwhile, a page gives up after 30 seconds instead of piling up, and a refresh never starts while the last one is still waiting. A Re-check of one file no longer waits two minutes for the history either.
