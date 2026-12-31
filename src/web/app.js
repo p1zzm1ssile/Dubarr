@@ -723,9 +723,10 @@ async function showDashboard(selected) {
     scan.addEventListener("click", () => act("/api/scan", {}, scan));
     const last = h && h.last_scan ? `Last scan ${ago(h.last_scan)}` : "Not scanned yet";
     const next = h && h.next_scan ? ` · next ${until(h.next_scan)}` : "";
-    const mode = h && h.report_only ? "Report only: nothing is changed unless you apply it"
-      : h && !h.in_window ? "Changing files by itself, during the hours set in Settings (outside them now)"
-      : "Changing files by itself";
+    const resting = h && !h.in_window ? ". Outside the hours set in Settings > General, so scheduled scans and changes wait for them" : "";
+    const mode = (h && h.report_only ? "Report only: nothing is changed unless you apply it"
+      : h && !h.in_window ? "Changing files by itself, during the hours set in Settings"
+      : "Changing files by itself") + resting;
     activity.replaceChildren(el("div", { class: "toolbar", style: "margin:0" },
       el("div", {}, el("strong", { text: "Idle" }), el("div", { class: "muted small", text: `${last}${next}. ${mode}.` })),
       el("span", { class: "spacer" }), scan));
@@ -758,7 +759,8 @@ async function showDashboard(selected) {
     const pending = d.statuses.find((s) => s.key === "change");
     stats.replaceChildren(
       el("div", { class: "stat" }, el("span", { class: "num", text: bytes(d.saved.saved_bytes) }),
-        el("span", { class: "label", text: `saved so far, from ${d.saved.files} file(s)` })),
+        el("span", { class: "label", text: `saved in total, from ${d.saved.files.toLocaleString()} change(s)`
+          + (d.saved_today.saved_bytes ? ` (${bytes(d.saved_today.saved_bytes)} in the last day)` : "") })),
       el("div", { class: "stat" }, el("span", { class: "num", text: bytes(pending.saved_bytes) }),
         el("span", { class: "label", text: `to save from ${pending.files} file(s) waiting` })),
       recycleStat(d.recycle));
@@ -834,6 +836,7 @@ async function showHistory() {
   const restoreBatch = el("button", { type: "button", text: "Restore the last batch" });
   const result = el("span", { class: "result", role: "status" });
   const intro = el("p", { class: "muted small" });
+  const savedInfo = el("p", { class: "small" });
   const binInfo = el("span", { class: "small muted" });
   const binAge = el("select", { class: "library-select", "aria-label": "Which originals to empty" },
     el("option", { value: "0", text: "Every original" }),
@@ -847,7 +850,7 @@ async function showHistory() {
   let run = null;
 
   view.replaceChildren(
-    el("h1", { text: "History" }), intro, bin,
+    el("h1", { text: "History" }), intro, savedInfo, bin,
     el("div", { class: "toolbar" }, el("div", { style: "flex:1;min-width:200px" }, search), restoreBatch, result),
     el("div", { class: "panel", style: "padding:0;overflow-x:auto" }, table), more);
 
@@ -878,7 +881,7 @@ async function showHistory() {
           el("div", { class: "path mono", text: folder }),
           el("div", { class: "small", text: e.message }),
           e.note ? el("div", { class: "small muted", text: e.note }) : null),
-        el("td", { class: "small", style: "white-space:nowrap", text: e.new_size ? bytes(e.original_size - e.new_size) : "–" }),
+        el("td", { class: "small", style: "white-space:nowrap", text: e.saved > 0 ? bytes(e.saved) : "–" }),
         el("td", { class: `small state-${e.state}`, text: STATE_LABEL[e.state] || e.state }),
         el("td", { class: "actions" }, action));
     });
@@ -905,6 +908,10 @@ async function showHistory() {
         + (r.recycle_max_gb ? ` (limit ${r.recycle_max_gb} GB)` : "")
       : "Recycle folder: empty";
     binAge.hidden = emptyBin.hidden = !waiting.count;
+    const saved = r.saved || { files: 0, saved_bytes: 0 };
+    savedInfo.replaceChildren(saved.files
+      ? el("strong", { text: `${bytes(saved.saved_bytes)} saved in total` })
+      : "Nothing saved yet.", saved.files ? ` from ${saved.files.toLocaleString()} change(s), over every scan and batch. Restored files don't count.` : "");
     const d = await api("/api/dashboard");
     run = d.restorable_run;
     restoreBatch.hidden = !run;

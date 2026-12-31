@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS auto_tags (
 RESTORABLE = "done"
 TAGGED = "tagged"  # a language tag set in place: nothing to restore
 REPLACED = "replaced"  # deleted through Radarr or Sonarr, which search for another copy
+SAVED_STATES = (RESTORABLE, "deleted", "purged")  # changes whose space stays saved
 
 
 class Store:
@@ -286,9 +287,16 @@ class Store:
         """You've checked it, or tagged it yourself: its tracks can be changed as usual."""
         return self._run("DELETE FROM auto_tags WHERE path = ?", (path,)).rowcount > 0
 
-    def total_saved(self):
-        row = self._one("SELECT SUM(original_size - new_size) AS saved, COUNT(*) AS n FROM history "
-                        "WHERE state IN ('done', 'deleted', 'purged')")
+    def total_saved(self, since=None):
+        """Space saved by every change Dubarr has made, from every scan, batch and button, added up.
+        Restored files don't count, as their space came back. With since, only changes made from then on."""
+        sql = ("SELECT COALESCE(SUM(original_size - new_size), 0) AS saved, COUNT(*) AS n FROM history "
+               f"WHERE state IN ({','.join('?' * len(SAVED_STATES))})")
+        args = list(SAVED_STATES)
+        if since is not None:
+            sql += " AND changed_at >= ?"
+            args.append(since)
+        row = self._one(sql, args)
         return {"files": row["n"] or 0, "saved_bytes": row["saved"] or 0}
 
 
@@ -302,5 +310,7 @@ def _decode_file(row):
 
 def _decode_history(row):
     row = dict(row)
+    # What this change saved, counted the same way as total_saved()
+    row["saved"] = (row["original_size"] or 0) - (row["new_size"] or 0) if row["state"] in SAVED_STATES else 0
     row["removed"] = json.loads(row["removed"]) if row.get("removed") else []
     return row

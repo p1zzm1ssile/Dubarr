@@ -1,9 +1,10 @@
+import time
 import datetime
 
 import pytest
 
 import utils.config as config
-from core.engine import in_window
+from core.engine import in_window, next_working, working_hours
 from services.connections import webhook_paths
 from utils import languages
 from utils.paths import inside, to_local, to_remote
@@ -43,6 +44,30 @@ def test_time_window():
     assert in_window(1, 7, at(1)) and in_window(1, 7, at(6)) and not in_window(1, 7, at(7))
     # Across midnight
     assert in_window(22, 6, at(23)) and in_window(22, 6, at(2)) and not in_window(22, 6, at(12))
+
+
+def test_working_days(monkeypatch):
+    # 2027-01-01 is a Friday
+    at = lambda day, h: datetime.datetime(2027, 1, day, h)
+    weekend = config.DAYS["Saturday and Sunday"]
+    assert in_window(0, 0, at(2, 13), weekend) and not in_window(0, 0, at(1, 13), weekend)
+    assert in_window(1, 7, at(3, 2), weekend) and not in_window(1, 7, at(4, 2), weekend)
+    # Hours past midnight belong to the night they start
+    nights = config.DAYS["Friday and Saturday nights"]
+    assert in_window(22, 6, at(1, 23), nights) and in_window(22, 6, at(2, 5), nights)
+    assert in_window(22, 6, at(3, 5), nights) and not in_window(22, 6, at(3, 23), nights)
+    assert not in_window(22, 6, at(1, 5), nights)  # Thursday night
+
+    monkeypatch.setattr(config, "active_from", 1)
+    monkeypatch.setattr(config, "active_until", 7)
+    monkeypatch.setattr(config, "active_days", "Monday to Friday")
+    assert working_hours(at(1, 3)) and not working_hours(at(2, 3))
+    # From Friday afternoon the next working hour is Monday at 1
+    assert next_working(at(1, 15).timestamp()) == at(4, 1).timestamp()
+    inside = at(4, 3).replace(minute=20).timestamp()
+    assert next_working(inside) == inside
+    monkeypatch.setattr(config, "active_days", "Not a choice")  # falls back to every day
+    assert working_hours(at(2, 3))
 
 
 def test_webhook_paths():
@@ -87,3 +112,21 @@ def test_another_sample_comes_from_elsewhere():
     assert len(set(starts)) == len(starts)
     assert sample_start(film, part=len(SAMPLE_POSITIONS)) == 1500  # round again
     assert sample_start(MediaInfo(path="/m/short.mkv", container="matroska", duration=60, size=1), part=3) == 0
+
+
+def test_total_saved_adds_up_every_run(tmp_path):
+    from core.store import Store
+    store = Store(str(tmp_path / "db"))
+    for run_size in (3, 5):  # two scans
+        run = store.start_run("scheduled")
+        h = store.add_history(run, f"/movies/{run_size}.mkv", None, run_size * 1000, "Removed", [])
+        store.update_history(h, new_size=1000, state="done")
+    gone = store.add_history(None, "/movies/sub.srt", None, 50, "Removed a subtitle file", [])
+    store.update_history(gone, state="purged")
+    back = store.add_history(None, "/movies/back.mkv", None, 9000, "Removed", [])
+    store.update_history(back, new_size=1000, state="restored")
+    assert store.total_saved() == {"files": 3, "saved_bytes": 2000 + 4000 + 50}
+    assert store.total_saved(since=time.time() + 60) == {"files": 0, "saved_bytes": 0}
+    _, rows = store.history()
+    assert {r["path"]: r["saved"] for r in rows} == {
+        "/movies/3.mkv": 2000, "/movies/5.mkv": 4000, "/movies/sub.srt": 50, "/movies/back.mkv": 0}

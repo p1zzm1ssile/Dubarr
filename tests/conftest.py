@@ -66,6 +66,8 @@ def quick_background(monkeypatch):
     import core.engine
     monkeypatch.setattr(core.engine, "NOTIFY_QUIET_SECONDS", 0.05)
     monkeypatch.setattr(core.engine, "DETECT_PAUSE_SECONDS", 0)
+    import services.connections
+    monkeypatch.setattr(services.connections, "RETRY_WAITS", (0, 0))
 
 
 def make_pgs_video(path, events=((1, 3), (4, 5.5))):

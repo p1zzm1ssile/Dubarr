@@ -224,3 +224,61 @@ def test_a_long_history_is_read_a_page_at_a_time(monkeypatch):
     sources = Bazarr(cfg).subtitle_sources()
     assert len(sources) == 600
     assert [a[0] for a in asked[:3]] == [0, 250, 500] and all(a[2] >= 60 for a in asked)
+
+
+def _bazarr_cfg():
+    from types import SimpleNamespace
+    return SimpleNamespace(bazarr_url="http://bazarr:6767", bazarr_api_key="k", bazarr_paths=[], request_timeout=30)
+
+
+def test_a_dropped_request_is_asked_again(monkeypatch):
+    """Bazarr busy with a scan can hang up on one request while Test connection says it's fine."""
+    tries = []
+
+    def request(method, url, headers=None, params=None, data=None, timeout=None, **kwargs):
+        tries.append(url)
+        if len(tries) < 3:
+            raise requests.exceptions.ConnectionError("('Connection aborted.', RemoteDisconnected('Remote end "
+                                                      "closed connection without response'))")
+        return FakeResponse({"data": {"bazarr_version": "1.5.1"}})
+
+    monkeypatch.setattr(requests, "request", request)
+    assert Bazarr(_bazarr_cfg()).version() == "1.5.1" and len(tries) == 3
+
+
+def test_a_hang_up_isnt_called_unreachable(monkeypatch):
+    def request(*args, **kwargs):
+        raise requests.exceptions.ConnectionError("('Connection aborted.', ConnectionResetError(104, 'reset'))")
+
+    monkeypatch.setattr(requests, "request", request)
+    with pytest.raises(Exception) as e:
+        Bazarr(_bazarr_cfg()).version()
+    assert "hung up" in str(e.value) and "Can't reach" not in str(e.value)
+
+
+def test_unreachable_is_still_said(monkeypatch):
+    def request(*args, **kwargs):
+        raise requests.exceptions.ConnectionError("Max retries exceeded (Caused by NewConnectionError("
+                                                  "'Failed to establish a new connection: [Errno 111] Connection "
+                                                  "refused'))")
+
+    monkeypatch.setattr(requests, "request", request)
+    with pytest.raises(Exception) as e:
+        Bazarr(_bazarr_cfg()).version()
+    assert "Can't reach Bazarr" in str(e.value)
+
+
+def test_slow_pages_get_smaller(monkeypatch):
+    history = [{"action": 1, "subtitles_path": f"/movies/F{n}/F{n}.en.srt", "provider": "p"} for n in range(300)]
+    asked = []
+
+    def request(method, url, headers=None, params=None, data=None, timeout=None, **kwargs):
+        asked.append(params["length"])
+        if params["length"] > 100:
+            raise requests.exceptions.ReadTimeout()
+        page = history[params["start"]:params["start"] + params["length"]] if "movies" in url else []
+        return FakeResponse({"data": page, "total": len(history) if "movies" in url else 0})
+
+    monkeypatch.setattr(requests, "request", request)
+    assert len(Bazarr(_bazarr_cfg()).subtitle_sources()) == 300
+    assert asked[:5] == [250, 250, 125, 125, 62]

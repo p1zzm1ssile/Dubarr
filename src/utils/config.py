@@ -103,6 +103,16 @@ SUBTITLES_BUILT_IN = "Built in"
 SUBTITLES_OLLAMA = "Ollama"
 SUBTITLES_OFF = "Off"
 
+# Days Dubarr may work by itself, as weekday numbers (Monday is 0)
+EVERY_DAY = "Every day"
+DAYS = {
+    EVERY_DAY: range(7),
+    "Monday to Friday": range(5),
+    "Saturday and Sunday": (5, 6),
+    "Sunday to Thursday nights": (6, 0, 1, 2, 3),
+    "Friday and Saturday nights": (4, 5),
+}
+
 # Services Dubarr only sends a key to over https://, so it can't be read on the network on the way
 HTTPS_ONLY_SECRETS = {"whisper_api_key": "whisper_url", "ollama_api_key": "ollama_url"}
 
@@ -181,12 +191,18 @@ FIELDS = [
     F("scan_interval_hours", "general", "Scan the libraries every (hours)", "int",
       env_int("SCAN_INTERVAL_HOURS", default=24), section="Changing files", min=1, max=720,
       help="Only new or changed files are read again, so later scans are quick."),
-    F("active_from", "general", "Only change files from (hour)", "int",
+    F("active_from", "general", "Only work from (hour)", "int",
       env_int("ACTIVE_FROM", default=0), section="Changing files", min=0, max=23,
-      help="Rewriting files is heavy on the array. Set a window, e.g. 1 to 7 for overnight. "
-           "The same hour in both means any time."),
+      help="Rewriting files is heavy on the array. Set the hours Dubarr may work by itself, e.g. 1 to 7 for "
+           "overnight: scheduled scans, changing files, Replace on the No audio list and removing subtitle files "
+           "Bazarr didn't download all wait for them, and a batch still going when they end stops and carries on "
+           "next time. The same hour in both means any time. Buttons you press work at any hour."),
     F("active_until", "general", "Until (hour)", "int",
       env_int("ACTIVE_UNTIL", default=0), section="Changing files", min=0, max=23),
+    F("active_days", "general", "On", "select",
+      env_str("ACTIVE_DAYS", default=EVERY_DAY), section="Changing files", options=list(DAYS),
+      help="Hours that run past midnight count from the day they start, so 22 to 6 on weekends is Friday night "
+           "and Saturday night."),
     F("max_changes_per_pass", "general", "Most files changed at a time", "int",
       env_int("MAX_CHANGES_PER_PASS", default=25), section="Changing files", min=1, max=10000,
       help="Dubarr changes this many, then waits 10 minutes before the next batch."),

@@ -128,14 +128,38 @@ def run_by_disk(rows, work, keep_going, workers):
         t.join()
 
 
-def in_window(start: int, end: int, now: datetime.datetime = None) -> bool:
-    """Is it within the hours files may be changed? The same hour twice means any time."""
+def in_window(start: int, end: int, now: datetime.datetime = None, days=range(7)) -> bool:
+    """Is it within the hours (and on the days, as weekday numbers) set? The same hour twice means any time.
+    Hours that run past midnight count from the day they start, so Friday 22 to 6 takes in early Saturday."""
+    now = now or datetime.datetime.now()
+    hour, day = now.hour, now.weekday()
     if start == end:
-        return True
-    hour = (now or datetime.datetime.now()).hour
+        return day in days
     if start < end:
-        return start <= hour < end
-    return hour >= start or hour < end
+        return start <= hour < end and day in days
+    if hour >= start:
+        return day in days
+    return hour < end and (day - 1) % 7 in days
+
+
+def working_hours(now: datetime.datetime = None) -> bool:
+    """May Dubarr work by itself now, by the hours and days in Settings > General?"""
+    return in_window(config.active_from, config.active_until, now,
+                     config.DAYS.get(config.active_days, config.DAYS[config.EVERY_DAY]))
+
+
+def next_working(timestamp: float) -> float:
+    """The first moment from timestamp that's within the working hours. They start on the hour, so it's either
+    timestamp itself or the top of a later hour, at most a week on."""
+    moment = datetime.datetime.fromtimestamp(timestamp)
+    if working_hours(moment):
+        return timestamp
+    hour = moment.replace(minute=0, second=0, microsecond=0)
+    for _ in range(24 * 8):
+        hour += datetime.timedelta(hours=1)
+        if working_hours(hour):
+            return hour.timestamp()
+    return timestamp
 
 
 def size(n: int) -> str:
@@ -557,6 +581,7 @@ class Engine:
         if not runs["changed"] and not runs["failed"]:
             return False
         lines = [f"Changed {runs['changed']} file(s), saving {size(runs['saved_bytes'])}."]
+        lines.append(f"{size(self.store.total_saved()['saved_bytes'])} saved in total so far.")
         if runs["failed"]:
             lines.append(f"{runs['failed']} couldn't be changed: see the Dashboard and Logs.")
         recycle = swap.in_recycle(self.store)
@@ -670,7 +695,7 @@ class Engine:
         force is for the Apply buttons, where you've chosen the files yourself. library limits it to one library,
         and status NOT_BAZARR to that list instead of the files waiting to be changed.
         """
-        if not force and (config.report_only or not in_window(config.active_from, config.active_until)):
+        if not force and (config.report_only or not working_hours()):
             return
         with self.job("Changing files", wait=wait):
             self.last_apply = time.time()
@@ -728,8 +753,8 @@ class Engine:
                 if self._stop.is_set():
                     logger.info("Stopped before finishing the batch")
                     return False
-                if not force and not in_window(config.active_from, config.active_until):
-                    logger.info("Outside the hours set for changing files. The rest will wait")
+                if not force and not working_hours():
+                    logger.info("Outside the hours set for Dubarr to work. The rest will wait")
                     return False
                 return True
 
@@ -1603,7 +1628,7 @@ class Engine:
         if new:
             name_ = kind.capitalize()
             self.alert(name_, str(e) if name_ in str(e) else f"Couldn't reach {name_}: {e}")
-        if isinstance(e, ServiceError) and ("Can't reach" in str(e) or "didn't answer in time" in str(e)):
+        if isinstance(e, ServiceError) and any(s in str(e) for s in ("Can't reach", "didn't answer in time", "hung up")):
             self._unreachable[kind] = time.time() + 600
         return new
 
@@ -1748,7 +1773,7 @@ class Engine:
             self.daily_summary(now)
         except Exception as e:
             logger.error(f"Couldn't send the daily summary: {e}")
-        if self.busy():
+        if self.busy() or not working_hours():
             return
         try:
             if now - self.last_scan >= config.scan_interval_hours * 3600:

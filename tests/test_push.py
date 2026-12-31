@@ -101,6 +101,7 @@ def test_daily_summary(engine, sent, monkeypatch):
     assert engine.daily_summary(now) is True
     message = sent[-1]["json"]["message"]
     assert "Changed 3 file(s)" in message and "1 couldn't be changed" in message
+    assert "saved in total so far" in message
     assert engine.daily_summary(now) is False  # once a day
 
 
