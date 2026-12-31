@@ -581,6 +581,7 @@ class Engine:
         if not runs["changed"] and not runs["failed"]:
             return False
         lines = [f"Changed {runs['changed']} file(s), saving {size(runs['saved_bytes'])}."]
+        lines.append(f"{size(self.store.total_saved()['saved_bytes'])} saved in total so far.")
         if runs["failed"]:
             lines.append(f"{runs['failed']} couldn't be changed: see the Dashboard and Logs.")
         recycle = swap.in_recycle(self.store)

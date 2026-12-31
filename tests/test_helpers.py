@@ -1,3 +1,4 @@
+import time
 import datetime
 
 import pytest
@@ -111,3 +112,21 @@ def test_another_sample_comes_from_elsewhere():
     assert len(set(starts)) == len(starts)
     assert sample_start(film, part=len(SAMPLE_POSITIONS)) == 1500  # round again
     assert sample_start(MediaInfo(path="/m/short.mkv", container="matroska", duration=60, size=1), part=3) == 0
+
+
+def test_total_saved_adds_up_every_run(tmp_path):
+    from core.store import Store
+    store = Store(str(tmp_path / "db"))
+    for run_size in (3, 5):  # two scans
+        run = store.start_run("scheduled")
+        h = store.add_history(run, f"/movies/{run_size}.mkv", None, run_size * 1000, "Removed", [])
+        store.update_history(h, new_size=1000, state="done")
+    gone = store.add_history(None, "/movies/sub.srt", None, 50, "Removed a subtitle file", [])
+    store.update_history(gone, state="purged")
+    back = store.add_history(None, "/movies/back.mkv", None, 9000, "Removed", [])
+    store.update_history(back, new_size=1000, state="restored")
+    assert store.total_saved() == {"files": 3, "saved_bytes": 2000 + 4000 + 50}
+    assert store.total_saved(since=time.time() + 60) == {"files": 0, "saved_bytes": 0}
+    _, rows = store.history()
+    assert {r["path"]: r["saved"] for r in rows} == {
+        "/movies/3.mkv": 2000, "/movies/5.mkv": 4000, "/movies/sub.srt": 50, "/movies/back.mkv": 0}

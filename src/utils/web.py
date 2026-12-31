@@ -547,6 +547,7 @@ def dashboard():
         "statuses": [{"key": k, "label": label, **counts.get(k, {"files": 0, "saved_bytes": 0})}
                      for k, label in STATUSES.items()],
         "saved": engine.store.total_saved(),
+        "saved_today": engine.store.total_saved(since=time.time() - 24 * 3600),
         "libraries": [{"path": lib["path"], "exists": os.path.isdir(lib["path"]),
                        "audio": lib["audio"], "subtitles": lib["subtitles"]} for lib in config.library_list],
         "restorable_run": engine.store.last_run_with_restorable(),
@@ -625,7 +626,8 @@ def history(query):
         offset = 0
     total, rows = engine.store.history(limit=200, offset=offset, search=query.get("search", "")[:200])
     return {"total": total, "entries": rows, "runs": engine.store.runs(), "recycle_days": config.recycle_days,
-            "recycle_max_gb": config.recycle_max_gb, "recycle": engine.recycle_summary()}
+            "recycle_max_gb": config.recycle_max_gb, "recycle": engine.recycle_summary(),
+            "saved": engine.store.total_saved()}
 
 
 def webhook(payload: dict):
