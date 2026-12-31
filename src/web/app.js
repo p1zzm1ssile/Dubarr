@@ -6,11 +6,25 @@ const view = document.getElementById("view");
 const REPO = "https://github.com/p1zzm1ssile/Dubarr";
 const EMAIL = "p1zzm1ssilerepo@gmail.com";
 
+// A page that doesn't answer is given up on after 30 seconds. Left waiting, every refresh added another, until
+// the browser had no connections left to Dubarr and every page, even Logs, stayed blank.
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    ...options,
-    headers: { "Content-Type": "application/json", "X-Dubarr": "1", ...(options.headers || {}) },
-  });
+  const reading = !options.method || options.method === "GET";
+  const controller = reading ? new AbortController() : null;
+  const timer = reading ? setTimeout(() => controller.abort(), 30000) : null;
+  let response;
+  try {
+    response = await fetch(path, {
+      ...options,
+      signal: controller ? controller.signal : undefined,
+      headers: { "Content-Type": "application/json", "X-Dubarr": "1", ...(options.headers || {}) },
+    });
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error("Dubarr took too long to answer. Trying again shortly");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
   if (response.status === 401) {
     window.location.href = "/login";
     throw new Error("Please log in");
@@ -88,9 +102,15 @@ let detection = { audio: false, subtitles: false, trust: 100 };  // which Detect
 const langName = (code) => languages[code] || { und: "Unknown", mul: "Multiple", zxx: "No speech" }[code] || code;
 
 let refreshTimer = null;
+// Never starts again while the last one is still waiting for an answer, so a slow moment can't pile up requests
 function every(ms, fn) {
   clearInterval(refreshTimer);
-  refreshTimer = setInterval(fn, ms);
+  let running = false;
+  refreshTimer = setInterval(async () => {
+    if (running) return;
+    running = true;
+    try { await fn(); } catch { /* shown by the page itself */ } finally { running = false; }
+  }, ms);
 }
 
 function flash(node, ok, message) {
@@ -340,7 +360,8 @@ function tagPanel(file, onSaved) {
         }
       });
     }
-    selects[t.index] = languageSelect(t.language);
+    // Tags you saved that are still waiting to be written show as chosen, so nothing looks lost
+    selects[t.index] = languageSelect(((file.pending || {}).tags || {})[t.index] || t.language);
     const detect = detectButton(file, t, suggested, () => selects[t.index]);
     const guess = (file.guesses || {})[t.index];
     if (guess && t.language === "und") suggested.replaceChildren(suggestion(guess, () => selects[t.index]));
@@ -362,7 +383,7 @@ function tagPanel(file, onSaved) {
   const fileSelects = {};
   const fileRows = (file.files || []).map((f) => {
     removeFile[f.path] = el("input", { type: "checkbox", "aria-label": `Remove ${f.path.split("/").pop()}` });
-    fileSelects[f.path] = languageSelect(f.language);
+    fileSelects[f.path] = languageSelect(((file.pending || {}).files || {})[f.path] || f.language);
     const from = source(f);
     const suggested = el("div", { class: "tag-preview" });
     const g = f.language === "und" && f.guess ? { language: f.guess, name: langName(f.guess), by: "Dubarr",
@@ -528,6 +549,7 @@ async function showDashboard(selected) {
     acceptButton.textContent = library ? `Accept all in ${library} at least` : "Accept all at least";
     accept.hidden = !["unknown_audio", "unknown_subtitles"].includes(status) || !currentCount
       || !(detection.audio || detection.subtitles);
+    redetect.hidden = accept.hidden;
   };
   acceptButton.addEventListener("click", () => {
     const minimum = Number(acceptLevel.value);
@@ -537,6 +559,18 @@ async function showDashboard(selected) {
     if (!confirm(`Tag every untagged track whose suggestion is at least ${minimum}% sure${library ? ` in ${library}` : ""}? `
       + `Files with tracks to remove then wait under Tagged automatically until you press Looks right.${trust}`)) return;
     act("/api/accept", { minimum, library: library || null }, acceptButton);
+  });
+  // Detect again for the whole list: every untagged track with no suggestion, or one below this level
+  const redetectLevel = el("input", { type: "number", min: 1, max: 100, value: 90, "aria-label": "Below how sure, in percent",
+    class: "accept-level" });
+  const redetectButton = el("button", { type: "button", text: "Detect all again below",
+    title: "Ask Whisper, Ollama or the built-in detector again about every untagged track with no suggestion, or one "
+      + "less sure than this. Audio is heard at other parts of the film. A suggestion is only replaced by a surer one" });
+  const redetect = el("span", { class: "accept-all" }, redetectButton, redetectLevel, "% sure");
+  redetectButton.addEventListener("click", () => {
+    const below = Number(redetectLevel.value);
+    if (!(below >= 1 && below <= 100)) { flash(listResult, false, "Pick a level from 1% to 100%"); return; }
+    act("/api/redetect", { below, library: library || null, status }, redetectButton);
   });
   // "" for every library, or the one library to list and apply
   let library = "";
@@ -552,7 +586,7 @@ async function showDashboard(selected) {
     notices, activity, stats, tiles,
     el("div", { class: "panel" },
       listTitle, listHelp,
-      el("div", { class: "toolbar" }, el("div", { style: "flex:1;min-width:200px" }, search), librarySelect, applyWhat, applyAll, deleteLeft, accept, listResult),
+      el("div", { class: "toolbar" }, el("div", { style: "flex:1;min-width:200px" }, search), librarySelect, applyWhat, applyAll, deleteLeft, accept, redetect, listResult),
       el("div", { style: "overflow-x:auto" }, table), more));
 
   async function act(path, body, button, done) {
@@ -631,7 +665,11 @@ async function showDashboard(selected) {
           () => { b.hidden = true; savingNote.textContent = "Saving the tags"; savingNote.hidden = false; }));
         actions.push(b);
       }
-      const savingNote = el("div", { class: `small ${saving || !f.saving ? "suggested" : "error-text"}`, text: f.saving || "", hidden: !f.saving, role: "status" });
+      // What's waiting to be written, so you can see your choices are kept
+      const chosen = f.pending ? Object.entries(f.pending.tags || {}).map(([i, code]) => `track ${i} ${langName(code)}`)
+        .concat(Object.entries(f.pending.files || {}).map(([p, code]) => `${p.split("/").pop()} ${langName(code)}`)) : [];
+      const savingNote = el("div", { class: `small ${saving || !f.saving ? "suggested" : "error-text"}`,
+        text: (f.saving || "") + (chosen.length ? ` (${chosen.join(", ")})` : ""), hidden: !f.saving, role: "status" });
       const panel = el("div");
       const untagged = f.tracks.some((t) => t.language === "und");
       if (f.tracks.length) {
@@ -700,7 +738,7 @@ async function showDashboard(selected) {
         stopAll = el("button", { type: "button", class: "danger", text: `Stop all (${count} waiting)`,
           title: "Stop after the current file and cancel everything waiting: " + waiting.map(([t, c]) => `${t}${c > 1 ? ` ×${c}` : ""}`).join(", ") });
         stopAll.addEventListener("click", () => {
-          if (!confirm(`Stop after the current file and cancel the ${count} job(s) waiting their turn? Tags you saved that haven't been written yet are cancelled too.`)) return;
+          if (!confirm(`Stop after the current file and cancel the ${count} job(s) waiting their turn? Tags you saved are kept and still written.`)) return;
           act("/api/stop", { all: true }, stopAll);
         });
       }
@@ -1344,4 +1382,9 @@ async function route() {
 window.addEventListener("hashchange", route);
 route();
 refreshHealth();
-setInterval(refreshHealth, 15000);
+let checkingHealth = false;
+setInterval(async () => {
+  if (checkingHealth) return;
+  checkingHealth = true;
+  try { await refreshHealth(); } finally { checkingHealth = false; }
+}, 15000);

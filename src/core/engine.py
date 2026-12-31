@@ -178,6 +178,10 @@ class Engine:
         self._cancelled = 0     # goes up with each Stop all: every job waiting its turn before then is dropped
         self._waiting = []      # the jobs waiting their turn, by name, for the web UI
         self._saving = {}       # {path: how saving your tags is going}, shown in the file's row
+        self._tag_worker = threading.Lock()  # held by the one thread writing your saved tags when Dubarr is idle
+        self._tags_waiting = True  # tags you saved may be waiting in the database (checked again on start)
+        self._titles_read = False  # whether the untagged lists' track titles were read for suggestions since start
+        self._changing = set()  # files a batch is changing right now, so your tags for them wait until it's done
         self._writing = {}      # {copy being written: (its expected size, the original's size)}, for progress
         self._carry = {}        # {path: {new track index: guess}} kept across a rewrite, saved once it's read again
         self._not_replaced = {}  # path: why Radarr or Sonarr couldn't replace it, shown on the No audio list
@@ -519,9 +523,37 @@ class Engine:
             for index, g in carried.items():
                 if any(t.index == index and t.language == "und" for t in info.tracks):
                     self.store.save_guess(path, index, st.st_size, st.st_mtime, g["language"], g["confidence"], g["by"])
+        if info and status in (plans.UNKNOWN_AUDIO, plans.UNKNOWN_SUBTITLES):
+            self._guess_from_titles(path, info, st.st_size, st.st_mtime)
         if plan and plan.original_only:
             self.tag_original_only(path)
         return status
+
+    def guess_all_from_titles(self):
+        """_guess_from_titles for every file on the untagged lists, from what's known: no file is read. Once on
+        start, so files found before this was added get their suggestions without waiting for the next scan."""
+        _, rows = self.store.files(statuses=[plans.UNKNOWN_AUDIO, plans.UNKNOWN_SUBTITLES], limit=1_000_000)
+        for row in rows:
+            if row["info"]:
+                self._guess_from_titles(row["path"], MediaInfo.from_dict(row["info"]), row["size"], row["mtime"])
+
+    def _guess_from_titles(self, path, info, size, mtime):
+        """Untagged tracks whose title names their language ("Eng", "English (SDH)") get it as a suggestion
+        straight away, with no listening or reading, so Accept all and Use suggestions can tag them. It works for
+        Blu-ray picture subtitles too, which can't be read. A suggestion that's already there is left alone."""
+        tried = None
+        for t in info.tracks:
+            if t.language != "und" or t.type not in ("audio", "subtitle") or not t.title:
+                continue
+            found = detect.title_language(t.title)
+            if not found:
+                continue
+            if tried is None:
+                tried = self.store.guesses(path, size, mtime)
+            old = tried.get(t.index)
+            if old and old["language"] and old["confidence"] >= found[1]:
+                continue
+            self.store.save_guess(path, t.index, size, mtime, found[0], found[1], "Track title")
 
     def alert(self, service, message):
         """A problem with another app worth a pop-up. The same one isn't repeated within 10 minutes."""
@@ -654,6 +686,7 @@ class Engine:
                     for path in library_paths:
                         if self._stop.is_set():
                             break
+                        self._write_waiting_tags()  # tags you saved don't wait for the whole scan
                         self.activity["detail"] = path
                         status = self.check_file(library, path)
                         counts[status] = counts.get(status, 0) + 1
@@ -664,6 +697,7 @@ class Engine:
             else:
                 self.activity["total"] = len(paths)
                 for path in paths:
+                    self._write_waiting_tags()
                     library = self.library_for(path)
                     if not library:
                         logger.warning(f"{path} isn't in any library set up in Dubarr, so it's left alone")
@@ -729,6 +763,7 @@ class Engine:
             def work(row):
                 with lock:
                     working.append(os.path.basename(row["path"]))
+                    self._changing.add(row["path"])
                     self.activity["detail"] = ", ".join(working)
                 try:
                     result = self.change_file(run_id, row["path"], allow_small=bool(paths and force), by_hand=force,
@@ -736,6 +771,7 @@ class Engine:
                 finally:
                     with lock:
                         working.remove(os.path.basename(row["path"]))
+                        self._changing.discard(row["path"])
                         self.activity["detail"] = ", ".join(working)
                         self.activity["done"] += 1
                         if self.activity["bytes_total"]:
@@ -756,6 +792,9 @@ class Engine:
                 if not force and not working_hours():
                     logger.info("Outside the hours set for Dubarr to work. The rest will wait")
                     return False
+                self._write_waiting_tags()  # tags you saved go in between files, not after hours of changes
+                with lock:
+                    self.activity["detail"] = ", ".join(working)
                 return True
 
             run_by_disk(rows, work, keep_going, max(1, config.workers))
@@ -1202,12 +1241,13 @@ class Engine:
 
     def subtitle_sources(self):
         """{subtitle file: provider} for the subtitle files Bazarr downloaded, or None when Bazarr isn't connected,
-        can't be reached or its history is empty."""
+        can't be reached or its history is empty. For the web UI, so it never waits for Bazarr: a big history can
+        take minutes to fetch, and the list showed nothing meanwhile. It's fetched in the background instead."""
         bazarr = self._service("bazarr")
         if not bazarr or time.time() < self._unreachable.get("bazarr", 0):
             return None
         try:
-            return bazarr.subtitle_sources() or None
+            return bazarr.subtitle_sources(block=False) or None
         except ServiceError as e:
             logger.warning(f"Couldn't ask Bazarr which subtitles it downloaded: {e}. Trying again in 10 minutes")
             self._unreachable["bazarr"] = time.time() + 600
@@ -1309,22 +1349,79 @@ class Engine:
 
     def save_tags(self, path, changes, files=None):
         """Your tags for a file, written in turn so you can go on to the next one. saving() says how it's going.
-        files names subtitle files beside it with their language, {file: code}."""
-        self._saving[path] = "Waiting to save the tags" if self.busy() else "Saving the tags"
-        self.background(self._save_tags, path, changes, files, wait=True)
+        files names subtitle files beside it with their language, {file: code}.
 
-    def _save_tags(self, path, changes, files=None, wait=True):
-        try:
-            self.tag(path, changes, wait=wait, files=files)
-            self._saving.pop(path, None)
-        except Busy:
-            self._saving[path] = "The tags weren't saved: stopped"
-        except Exception as e:
-            self._saving[path] = f"The tags weren't saved: {e}"
-            raise
+        They're kept in the database until written, so a restart or an update doesn't lose them, and written in
+        the order you saved them: by themselves when Dubarr is idle, or between files of a scan or batch that's
+        running, so they don't wait hours behind it. Stop and Stop all don't drop them."""
+        self.store.add_pending_tags(path, {str(k): v for k, v in (changes or {}).items()}, files or {})
+        self._tags_waiting = True
+        self._saving[path] = "Waiting to save the tags" if self.busy() else "Saving the tags"
+        self.write_saved_tags()
+
+    def write_saved_tags(self):
+        """Start writing the tags waiting, unless that's already going. A job that's running writes them between
+        its files, so this thread only takes over once Dubarr is idle."""
+        if not self._tags_waiting or self.store is None or not self._tag_worker.acquire(blocking=False):
+            return
+        if not self.store.pending_tags():
+            self._tags_waiting = False
+            self._tag_worker.release()
+            return
+
+        def run():
+            try:
+                while self._tags_waiting:
+                    try:
+                        with self.job("Saving your tags", wait=True):
+                            self._write_waiting_tags(everything=True)
+                    except Busy:
+                        time.sleep(1)  # Stop all cancelled the wait; your tags are still kept, so try again
+            except Exception as e:
+                logger.exception(f"Writing your saved tags failed: {e}")
+            finally:
+                self._tag_worker.release()
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _write_waiting_tags(self, everything=False):
+        """Inside a job: write the tags you saved, oldest first. A scan or batch calls this between files.
+        everything is for the job that's only for them: it keeps going until none are left, counting them."""
+        if not self._tags_waiting:
+            return
+        waiting = self.store.pending_tags()
+        if not waiting:
+            self._tags_waiting = False
+            return
+        a = self.activity
+        before = dict(a) if a is not None else None
+        for path, changes, files in waiting:
+            if path in self._changing and not everything:
+                continue  # a batch is rewriting it: written once it's done
+            if everything and a is not None:
+                a["total"] = a["done"] + len(self.store.pending_tags())
+            self._saving[path] = "Saving the tags"
+            try:
+                self._tag_now(path, changes, files=files)
+                self._saving.pop(path, None)
+            except Exception as e:
+                reason = str(e) if isinstance(e, (tagging.TagError, OSError)) else f"{type(e).__name__}: {e}"
+                self._saving[path] = f"The tags weren't saved: {reason}"
+                logger.error(f"Couldn't save your tags for {path}: {reason}")
+            finally:
+                self.store.drop_pending_tags(path)
+            if everything and a is not None:
+                a["done"] += 1
+        if not everything and before is not None and a is not None:
+            a["detail"] = before["detail"]
+        self._tags_waiting = bool(self.store.pending_tags())
 
     def saving(self, path):
         return self._saving.get(path)
+
+    def waiting_tags(self):
+        """{path: {"tags": {index: code}, "files": {file: code}}} saved and not yet written, for the web UI."""
+        return {path: {"tags": changes, "files": files} for path, changes, files in self.store.pending_tags()}
 
     def tag(self, path, changes, wait=False, guesses=None, since=None, automatic=False, files=None):
         """Set the language of tracks, e.g. {2: "eng", 4: "fra"}. Returns what was done.
@@ -1336,16 +1433,18 @@ class Engine:
         with self.job("Tagging automatically" if automatic else "Tagging", wait=wait, automatic=automatic):
             if guesses and since is not None and self.stopped_since(since):
                 return "Stopped"
-            if path in self._saving:
-                self._saving[path] = "Saving the tags"
-            if files:
-                self._name_files(path, files)
-                if not changes:
-                    library = self.library_for(path)
-                    self.check_file(library, path, reread=True)
-                    self.notify(path)
-                    return "Named the subtitle files"
-            return self._write_tags(path, changes, guesses)
+            return self._tag_now(path, changes, guesses, files)
+
+    def _tag_now(self, path, changes, guesses=None, files=None):
+        """tag()'s work, inside a job that's already running."""
+        if files:
+            self._name_files(path, files)
+            if not changes:
+                library = self.library_for(path)
+                self.check_file(library, path, reread=True)
+                self.notify(path)
+                return "Named the subtitle files"
+        return self._write_tags(path, changes, guesses)
 
     def _write_tags(self, path, changes, guesses=None):
         """tag()'s work, inside a job that's already running."""
@@ -1512,6 +1611,7 @@ class Engine:
             for path, sure in todo:
                 if self._stop.is_set():
                     break
+                self._write_waiting_tags()
                 try:
                     if self._write_tags(path, {i: g["language"] for i, g in sure.items()}, sure) != "Nothing to change":
                         tagged += 1
@@ -1520,6 +1620,72 @@ class Engine:
                 self.activity["done"] += 1
             stopped = " before Stop was pressed" if self._stop.is_set() else ""
             logger.log("ACTION", f"Accept all: tagged {tagged} file(s) from suggestions at least {minimum}% sure{stopped}")
+
+    def redetectable(self, below, library=None, status=None):
+        """What Detect again would ask about: [(row, [track indexes])] of untagged tracks that can be detected and
+        have no suggestion, one that failed, or one less than below percent sure."""
+        statuses = [status] if status in (plans.UNKNOWN_AUDIO, plans.UNKNOWN_SUBTITLES) else \
+            [plans.UNKNOWN_AUDIO, plans.UNKNOWN_SUBTITLES]
+        _, rows = self.store.files(statuses=statuses, ignored=False, limit=1_000_000, library=library)
+        todo = []
+        for row in rows:
+            if not row["info"]:
+                continue
+            info = MediaInfo.from_dict(row["info"])
+            tried = self.store.guesses(row["path"], row["size"], row["mtime"])
+            indexes = [t.index for t in info.tracks if t.language == "und" and detect.can_detect(t)
+                       and (t.index not in tried or not tried[t.index]["language"]
+                            or tried[t.index]["confidence"] * 100 < below)]
+            if indexes:
+                todo.append((row, indexes))
+        return todo
+
+    def redetect(self, below, library=None, status=None, wait=True):
+        """Detect again, for a whole list: ask Whisper, Ollama or the built-in detector once more about every
+        untagged track below the level, as one job so its progress shows and Stop stops it. Audio is heard at
+        other parts of the film each time, like the Detect again button. A new answer replaces the old one only
+        when it's at least as sure, so asking again never makes a suggestion worse."""
+        with self.job("Detecting languages again", wait=wait):
+            todo = self.redetectable(below, library, status)
+            self.activity["total"] = len(todo)
+            better = asked = 0
+            for row, indexes in todo:
+                if self._stop.is_set():
+                    break
+                self._write_waiting_tags()
+                self.activity["detail"] = row["path"]
+                info = MediaInfo.from_dict(row["info"])
+                tried = self.store.guesses(row["path"], row["size"], row["mtime"])
+                for index in indexes:
+                    old = tried.get(index)
+                    attempts = (old.get("attempts") or 0) + 1 if old else 0
+                    try:
+                        g = detect.detect(info, index, start=3 * attempts)
+                    except detect.ServiceError as e:
+                        logger.warning(f"Detect again stopped: {e}")
+                        self.alert("Language detection", f"Detect again stopped: {e}")
+                        return
+                    except (detect.DetectError, tagging.TagError) as e:
+                        if not old or not old["language"]:
+                            self.store.save_guess(row["path"], index, row["size"], row["mtime"], error=str(e),
+                                                  attempts=attempts)
+                        else:
+                            self.store.save_guess(row["path"], index, row["size"], row["mtime"], old["language"],
+                                                  old["confidence"], old["by"], attempts=attempts)
+                        continue
+                    asked += 1
+                    if not old or not old["language"] or g["confidence"] >= old["confidence"]:
+                        better += 1
+                        self.store.save_guess(row["path"], index, row["size"], row["mtime"], g["language"],
+                                              g["confidence"], g["by"], attempts=attempts)
+                    else:
+                        self.store.save_guess(row["path"], index, row["size"], row["mtime"], old["language"],
+                                              old["confidence"], old["by"], attempts=attempts)
+                self.activity["done"] += 1
+            stopped = " before Stop was pressed" if self._stop.is_set() else ""
+            logger.info(f"Detect again: asked about {asked} track(s) in {self.activity['done']} file(s), "
+                        f"{better} got a new or surer suggestion{stopped}")
+            self.last_detect = 0.0  # Tag automatically, if it's on, looks at the new suggestions straight away
 
     def purge(self, keep_days=None, why="daily", wait=True):
         """Empty the recycle folder: originals older than keep_days (the setting when None, 0 for every one), then
@@ -1757,6 +1923,13 @@ class Engine:
     def tick(self):
         """Called every minute: scan when it's due, change files when allowed, empty the recycle folder daily."""
         now = time.time()
+        self.write_saved_tags()  # any left from before a restart, or that a Stop all held back
+        if not self._titles_read:
+            self._titles_read = True
+            try:
+                self.guess_all_from_titles()
+            except Exception as e:
+                logger.error(f"Couldn't read track titles for suggestions: {e}")
         if now - self.last_detect >= DETECT_EVERY_SECONDS and not self._detecting.locked():
             threading.Thread(target=self.detect_pass, daemon=True).start()
         # The recycle folder is emptied before anything else and beside any job, so a long scan or batch can't

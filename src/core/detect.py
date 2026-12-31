@@ -6,6 +6,7 @@ Redirects aren't followed, so a key can't be passed on to another server or down
 """
 
 import json
+import re
 import subprocess
 import threading
 
@@ -178,6 +179,36 @@ def detect_subtitles(info: MediaInfo, index: int, cfg=config) -> dict:
     if code not in LANGUAGES:
         raise DetectError(f"{by} didn't recognise the language. Read the track instead")
     return _guess(code, confidence, by)
+
+
+# Words in track titles that say nothing about the language
+_TITLE_NOISE = {"full", "forced", "sdh", "cc", "hi", "subs", "sub", "subtitles", "subtitle", "dialogue", "dialog",
+                "track", "audio", "default", "stereo", "mono", "dub", "dubbed", "original", "the", "and", "only",
+                "complete", "text", "pgs", "srt", "ass", "ssa", "dts", "ac3", "aac", "flac", "truehd", "atmos"}
+
+
+def title_language(title: str):
+    """(code, confidence) when a track's title names its language, like "Eng", "English" or "English (SDH)", or
+    None. The whole title is a language: 97%. One language word among words that say nothing else: 90%. Two-letter
+    codes only count as the whole title, since words like "it", "no" or "is" would match them."""
+    title = (title or "").strip()
+    if not title:
+        return None
+    whole = normalise(title)
+    if whole in LANGUAGES:
+        return whole, 0.97
+    words = [w for w in re.split(r"[^\w]+", title.lower()) if w and not w.isdigit()]
+    found = set()
+    for w in words:
+        if w in _TITLE_NOISE:
+            continue
+        if len(w) < 3:
+            return None
+        code = normalise(w)
+        if code not in LANGUAGES:
+            return None  # a word that isn't a language, like "Signs" or "Commentary": can't be sure
+        found.add(code)
+    return (found.pop(), 0.9) if len(found) == 1 else None
 
 
 def can_detect(track, cfg=config) -> bool:

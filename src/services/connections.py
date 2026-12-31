@@ -271,7 +271,9 @@ class Bazarr:
         self.paths = cfg.bazarr_paths
         self.timeout = cfg.request_timeout
         self._lists = {}
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()   # only around the cache itself, never while Bazarr is asked
+        self._fetching = {}             # {list: lock}, so one list is fetched once at a time
+        self._loading = set()           # lists being refreshed in the background
 
     def _request(self, method, path, params=None, slow_ok=False, timeout=None, tries=None):
         """Reading is tried three times: Bazarr busy with a scan or a search can drop or stall a request now and
@@ -319,12 +321,46 @@ class Bazarr:
         return result
 
     def _list(self, kind):
+        return self._cached(kind, lambda: self._pages(f"/{kind}"))
+
+    def _cached(self, key, load, block=True):
+        """One of Bazarr's lists, kept for CACHE_SECONDS. Fetching a big list can take minutes, and the cache's
+        lock is never held meanwhile, so the web UI isn't held up by it. block=False never waits: it gives what's
+        kept, however old (None if nothing yet), and fetches a fresh copy in the background. block=True only waits
+        when there's no copy at all, or it's more than twice as old as it should be."""
         with self._lock:
-            loaded, items = self._lists.get(kind, (0, None))
-            if items is None or time.time() - loaded > CACHE_SECONDS:
-                items = self._pages(f"/{kind}")
-                self._lists[kind] = (time.time(), items)
-            return items
+            loaded, value = self._lists.get(key, (0, None))
+            if value is not None and time.time() - loaded <= CACHE_SECONDS:
+                return value
+            # A copy a little past its time still does while a fresh one is fetched in the background: fetching a
+            # big history took two minutes, and held up a Re-check of one file all that time
+            if not block or (value is not None and time.time() - loaded <= 2 * CACHE_SECONDS):
+                if key not in self._loading:
+                    self._loading.add(key)
+                    threading.Thread(target=self._reload, args=(key, load), daemon=True).start()
+                return value
+            fetching = self._fetching.setdefault(key, threading.Lock())
+        with fetching:
+            with self._lock:
+                loaded, value = self._lists.get(key, (0, None))
+                if value is not None and time.time() - loaded <= CACHE_SECONDS:
+                    return value  # fetched while this waited
+            value = load()
+            with self._lock:
+                self._lists[key] = (time.time(), value)
+            return value
+
+    def _reload(self, key, load):
+        try:
+            with self._fetching.setdefault(key, threading.Lock()):
+                value = load()
+            with self._lock:
+                self._lists[key] = (time.time(), value)
+        except Exception:
+            pass  # the next ask tries again, and a blocking one says why
+        finally:
+            with self._lock:
+                self._loading.discard(key)
 
     def _pages(self, path, size=250):
         """Every entry of one of Bazarr's lists, a page at a time. Asking for a big history in one go can take
@@ -346,14 +382,14 @@ class Bazarr:
             if len(page) < size or (total is not None and start >= total) or start > 1_000_000:
                 return entries
 
-    def subtitle_sources(self):
+    def subtitle_sources(self, block=True):
         """{subtitle file Bazarr downloaded, as Dubarr's path: the provider it came from, e.g. "opensubtitlescom"},
         from Bazarr's history: downloaded, upgraded, uploaded, synced, translated or extracted. One whose latest
-        entry says Bazarr deleted it isn't counted. Empty if Bazarr's history is empty."""
-        with self._lock:
-            loaded, sources = self._lists.get("history", (0, None))
-            if sources is not None and time.time() - loaded <= CACHE_SECONDS:
-                return sources
+        entry says Bazarr deleted it isn't counted. Empty if Bazarr's history is empty. block=False is for the web
+        UI: it never waits for Bazarr, giving the last copy (or None) while a fresh one is fetched."""
+        return self._cached("history", self._history_sources, block=block)
+
+    def _history_sources(self):
         latest, providers = {}, {}
         for kind in ("movies", "episodes"):
             # Newest first
@@ -364,10 +400,7 @@ class Bazarr:
                     # A sync or translation keeps the provider of the download it started from
                     if entry.get("provider") and entry.get("action") != BAZARR_DELETED:
                         providers.setdefault(path, entry["provider"])
-        sources = {path: providers.get(path, "") for path, action in latest.items() if action != BAZARR_DELETED}
-        with self._lock:
-            self._lists["history"] = (time.time(), sources)
-        return sources
+        return {path: providers.get(path, "") for path, action in latest.items() if action != BAZARR_DELETED}
 
     def downloaded_subtitles(self):
         """The subtitle files Bazarr downloaded, as Dubarr's paths. Empty if Bazarr's history is empty."""

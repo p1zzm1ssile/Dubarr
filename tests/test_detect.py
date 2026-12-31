@@ -507,3 +507,116 @@ def test_background_detection_waits_while_a_job_runs(library, engine, monkeypatc
     finally:
         fake.close()
     assert len(fake.requests) == 1
+
+
+def audio_languages(engine, film):
+    return [t["language"] for t in engine.store.file(film)["info"]["tracks"] if t["type"] == "audio"]
+
+
+def wait_until(check, seconds=10):
+    for _ in range(int(seconds / 0.05)):
+        if check():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@needs_tools
+def test_saved_tags_survive_a_restart(library, engine, tmp_path):
+    """Tags saved while a job runs are kept in the database, so a restart or an update doesn't lose them."""
+    from core.engine import Engine
+    film = make_video(str(library / "r.mkv"), audio=("eng", ""))
+    engine.scan()
+    with engine.job("Changing files"):
+        engine.save_tags(film, {"2": "fra"})
+        assert engine.saving(film) == "Waiting to save the tags"
+        assert engine.waiting_tags() == {film: {"tags": {"2": "fra"}, "files": {}}}
+        # Dubarr restarts before the job ends: a new engine on the same database
+        again = Engine(engine.store)
+    again.write_saved_tags()
+    assert wait_until(lambda: not again.waiting_tags())
+    assert audio_languages(again, film) == ["eng", "fra"]
+
+
+@needs_tools
+def test_saved_tags_go_in_between_files_of_a_scan(library, engine):
+    """A long scan doesn't hold up your tags: they're written before its next file."""
+    films = [make_video(str(library / f"s{n}.mkv"), audio=("eng", "")) for n in range(3)]
+    engine.scan()
+    engine.store.add_pending_tags(films[0], {"2": "deu"}, {})
+    engine._tags_waiting = True
+    engine.scan()
+    assert not engine.waiting_tags()
+    assert audio_languages(engine, films[0]) == ["eng", "deu"]
+
+
+@needs_tools
+def test_stop_all_keeps_your_saved_tags(library, engine):
+    film = make_video(str(library / "k.mkv"), audio=("eng", ""))
+    engine.scan()
+    release = threading.Event()
+
+    def running():
+        with engine.job("Replacing files with no audio"):
+            release.wait()
+
+    first = threading.Thread(target=running)
+    first.start()
+    assert wait_until(engine.busy)
+    engine.save_tags(film, {"2": "spa"})
+    assert wait_until(lambda: engine.waiting().get("Saving your tags"))
+    engine.stop_all()
+    release.set()
+    first.join(5)
+    assert wait_until(lambda: not engine.waiting_tags())
+    assert audio_languages(engine, film) == ["eng", "spa"]
+
+
+@needs_tools
+def test_a_track_title_that_names_the_language_is_a_suggestion(library, engine):
+    import subprocess
+    from core import plan as plans
+    film = make_video(str(library / "t.mkv"), audio=("eng", "", ""))
+    subprocess.run(["mkvpropedit", "-q", film, "--edit", "track:a2", "--set", "name=Jpn",
+                    "--edit", "track:a3", "--set", "name=Signs"], check=True)
+    engine.scan()
+    row = engine.store.file(film)
+    assert row["status"] == plans.UNKNOWN_AUDIO
+    assert {i: (g["language"], g["by"]) for i, g in engine.guesses(row).items()} == {2: ("jpn", "Track title")}
+    engine.accept_guesses(90)
+    assert audio_languages(engine, film) == ["eng", "jpn", "und"]
+
+
+def test_title_language():
+    assert detect.title_language("Eng") == ("eng", 0.97)
+    assert detect.title_language("Français") == ("fra", 0.97)
+    assert detect.title_language("English (SDH)") == ("eng", 0.9)
+    assert detect.title_language("Full Japanese Subtitles") == ("jpn", 0.9)
+    for title in ("Signs", "Signs & Songs", "English / Japanese", "Commentary", "Director commentary English", ""):
+        assert detect.title_language(title) is None
+
+
+@needs_tools
+def test_detect_all_again_listens_elsewhere_and_keeps_the_surer_answer(library, engine, monkeypatch):
+    film = make_video(str(library / "d2.mkv"), audio=("eng", ""))
+    other = make_video(str(library / "d3.mkv"), audio=("eng", ""))
+    engine.scan()
+    fake = whisper_says(monkeypatch, "it", 0.6)
+    try:
+        engine.detect_pass()
+    finally:
+        fake.close()
+    assert {g["confidence"] for r in (film, other) for g in engine.guesses(engine.store.file(r)).values()} == {0.6}
+    parts = []
+    monkeypatch.setattr(detect, "detect", lambda info, index, start=0: (parts.append(start), {
+        "language": "fra" if info.path == film else "deu", "confidence": 0.9 if info.path == film else 0.4,
+        "by": "Whisper"})[1])
+    assert len(engine.redetectable(80)) == 2
+    engine.redetect(80)
+    assert parts == [3, 3]  # other parts of the film than the first time
+    assert {i: (g["language"], g["confidence"]) for i, g in engine.guesses(engine.store.file(film)).items()} == {2: ("fra", 0.9)}
+    # A less sure answer doesn't replace the one there
+    assert {i: (g["language"], g["confidence"]) for i, g in engine.guesses(engine.store.file(other)).items()} == {2: ("ita", 0.6)}
+    assert [r["path"] for r, _ in engine.redetectable(80)] == [other]
+    engine.redetect(80)
+    assert parts[-1] == 6
