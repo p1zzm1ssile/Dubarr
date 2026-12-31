@@ -13,6 +13,7 @@ from utils.languages import UNDEFINED, normalise
 from utils.paths import inside, to_local, to_remote
 
 CACHE_SECONDS = 600
+RETRY_WAITS = (3, 10)  # seconds before asking Bazarr again
 EPISODE = re.compile(r"[Ss](\d+)((?:[ -]?[Ee]\d+)+)")
 
 
@@ -20,9 +21,28 @@ class ServiceError(Exception):
     pass
 
 
+def _dropped(e):
+    """Whether a connection error is the app hanging up part way (busy, restarting) rather than not being there."""
+    text = str(e)
+    return any(sign in text for sign in ("RemoteDisconnected", "Connection aborted", "Connection reset",
+                                         "ConnectionResetError", "BrokenPipe", "IncompleteRead",
+                                         "ChunkedEncodingError", "without response"))
+
+
 def _error(e, name):
+    if isinstance(e, requests.exceptions.ConnectTimeout):
+        return ServiceError(f"{name} didn't answer in time (it took too long to accept the connection)")
+    if isinstance(e, requests.exceptions.ChunkedEncodingError) or (
+            isinstance(e, requests.exceptions.ConnectionError) and _dropped(e)):
+        return ServiceError(f"{name} hung up before it finished answering. It may have been busy or restarting")
     if isinstance(e, requests.exceptions.ConnectionError):
-        return ServiceError(f"Can't reach {name}. Check the address")
+        text = str(e)
+        why = next((reason for sign, reason in (("refused", "connection refused"),
+                                                ("Name or service not known", "address not found"),
+                                                ("No route to host", "no route to host"),
+                                                ("unreachable", "network unreachable"),
+                                                ("SSL", "secure connection failed")) if sign in text), "")
+        return ServiceError(f"Can't reach {name}{f' ({why})' if why else ''}. Check the address")
     if isinstance(e, requests.exceptions.Timeout):
         return ServiceError(f"{name} didn't answer in time")
     if isinstance(e, requests.exceptions.HTTPError) and e.response is not None:
@@ -253,19 +273,35 @@ class Bazarr:
         self._lists = {}
         self._lock = threading.Lock()
 
-    def _request(self, method, path, params=None, slow_ok=False, timeout=None):
-        try:
-            response = requests.request(method, self.url + "/api" + path, headers={"X-API-KEY": self.api_key},
-                                        params=params, data=params if method != "GET" else None,
-                                        timeout=timeout or self.timeout)
-            response.raise_for_status()
-            return response.json() if response.content else None
-        except requests.exceptions.ReadTimeout as e:
-            if slow_ok:
-                return None  # Bazarr has it, and only answers once it's done
-            raise _error(e, self.name)
-        except (requests.RequestException, ValueError) as e:
-            raise _error(e, self.name)
+    def _request(self, method, path, params=None, slow_ok=False, timeout=None, tries=None):
+        """Reading is tried three times: Bazarr busy with a scan or a search can drop or stall a request now and
+        then while it's otherwise fine, which made Dubarr say it couldn't reach Bazarr while Test said connected."""
+        tries = tries or (len(RETRY_WAITS) + 1 if method == "GET" else 1)
+        for attempt in range(tries):
+            try:
+                response = requests.request(method, self.url + "/api" + path, headers={"X-API-KEY": self.api_key},
+                                            params=params, data=params if method != "GET" else None,
+                                            timeout=timeout or self.timeout)
+                response.raise_for_status()
+                return response.json() if response.content else None
+            except requests.exceptions.ReadTimeout as e:
+                if slow_ok:
+                    return None  # Bazarr has it, and only answers once it's done
+                error = e
+            except (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError) as e:
+                if slow_ok and _dropped(e):
+                    return None  # Hung up while working on it: it still has it
+                error = e
+            except requests.exceptions.HTTPError as e:
+                # 5xx can be Bazarr's database busy for a moment; 4xx won't change by asking again
+                if e.response is None or e.response.status_code < 500:
+                    raise _error(e, self.name)
+                error = e
+            except (requests.RequestException, ValueError) as e:
+                raise _error(e, self.name)
+            if attempt + 1 < tries:
+                time.sleep(RETRY_WAITS[min(attempt, len(RETRY_WAITS) - 1)])
+        raise _error(error, self.name)
 
     @staticmethod
     def _data(answer):
@@ -295,7 +331,14 @@ class Bazarr:
         Bazarr longer than any timeout, while each page comes back quickly. Pages get a minute or more each."""
         entries, start = [], 0
         while True:
-            answer = self._request("GET", path, {"start": start, "length": size}, timeout=max(self.timeout, 60))
+            try:
+                answer = self._request("GET", path, {"start": start, "length": size}, timeout=max(self.timeout, 60),
+                                       tries=2)
+            except ServiceError as e:
+                if size <= 50 or "in time" not in str(e):
+                    raise
+                size //= 2  # Smaller pages for a slow Bazarr, from where it got to
+                continue
             page = self._data(answer) or []
             entries += page
             total = answer.get("total") if isinstance(answer, dict) else None

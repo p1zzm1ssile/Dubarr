@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-__version__ = "0.9.9"
+__version__ = "0.9.10"
 
 
 def problems():

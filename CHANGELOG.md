@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.10
+
+- **No more false "Can't reach Bazarr".** Bazarr busy with a scan or search sometimes hangs up on a request, or takes too long to start answering, while it's otherwise fine. Dubarr called every one of those "Can't reach Bazarr. Check the address", even though Test connection said connected. Now a read that fails is asked again twice (after 3 and 10 seconds), pages of Bazarr's history that are slow to come back are asked for in smaller pieces, and asking Bazarr to rescan a film counts as done if Bazarr hangs up while working on it.
+- **Clearer messages when it really fails.** A hang-up now says "Bazarr hung up before it finished answering", and "Can't reach" says why when it can (connection refused, address not found, no route to host), so it's easier to tell a wrong address from a busy app. This applies to Radarr, Sonarr, Jellyfin, Emby and Plex too.
+
 ## 0.9.9
 
 - **Plex and Emby are told about changes.** New Settings > Plex and Settings > Emby tabs. After Dubarr changes a file, it asks Plex to scan the folder the file is in (once per folder, so a season counts once) and then to Analyze the file itself, since a scan doesn't always re-read the tracks of a file changed under the same name. It tells Emby the file changed, as it already did for Jellyfin. The new audio and subtitle tracks then show up straight away. Before, Plex kept showing the old tracks until its next library scan, and *Refresh metadata* doesn't read them again (#46). Each has a Folder mapping for when it sees your files under another folder. Plex's Test connection says which of Dubarr's libraries no Plex library holds, and if a changed file isn't in any Plex library, Dubarr says so once as a pop-up.

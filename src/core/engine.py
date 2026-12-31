@@ -1603,7 +1603,7 @@ class Engine:
         if new:
             name_ = kind.capitalize()
             self.alert(name_, str(e) if name_ in str(e) else f"Couldn't reach {name_}: {e}")
-        if isinstance(e, ServiceError) and ("Can't reach" in str(e) or "didn't answer in time" in str(e)):
+        if isinstance(e, ServiceError) and any(s in str(e) for s in ("Can't reach", "didn't answer in time", "hung up")):
             self._unreachable[kind] = time.time() + 600
         return new
 
