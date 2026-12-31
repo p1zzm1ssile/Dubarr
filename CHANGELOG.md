@@ -3,6 +3,7 @@
 ## 0.10.2
 
 - **Tags now stick on every MKV.** Some files carry a second LANGUAGE tag for a track, saying "und", besides the language in the track's header. Dubarr, ffprobe and Jellyfin read that tag over the header, so tagging the track, by hand, with Use suggestions, Accept all or automatically, changed only the header: the track still read as unknown, came straight back on the untagged list and was tagged again and again (Chuck and Heroes were tagged every 10 minutes). Dubarr now sets that tag to the new language too, keeping the rest of the file's tags. It also reads every tag back after writing it: one that didn't take is shown as an error on the file, not logged as done.
+- **Fewer files stuck under Problems.** Some releases carry size figures for each track from before they were re-encoded, so Dubarr expected the cleaned copy to be much smaller than it really came out and threw it away as wrong, on every pass (Star Trek: The Next Generation was rewritten and discarded each time). A copy with every planned track and the full length is now kept even if it saved less than those figures said. It's still refused if it's far smaller than expected, or bigger than the original. If a kept track only reads in a different language in the copy, the copy gets the original's language instead of failing, and when tracks really differ the error now says how (e.g. "eng ass became und subrip") instead of "expected 3, found 3".
 
 ## 0.10.1
 
