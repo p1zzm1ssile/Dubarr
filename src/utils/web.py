@@ -19,7 +19,7 @@ import utils.auth as auth
 import utils.config as config
 import utils.status as status
 from core import plan as plans
-from core.engine import AUTO_TAGGED, ERROR, NOT_BAZARR, SEEDING, TOO_SMALL, Busy, in_window
+from core.engine import AUTO_TAGGED, ERROR, NOT_BAZARR, SEEDING, TOO_SMALL, Busy, next_working, working_hours
 from core import detect as detection
 from core.probe import find_sidecars
 from core.swap import SwapError
@@ -533,10 +533,11 @@ def status_report():
     report = status.health()
     report["activity"] = engine.progress()
     report["report_only"] = config.report_only
-    report["in_window"] = in_window(config.active_from, config.active_until)
+    report["in_window"] = working_hours()
     report["alerts"] = engine.alerts()
     report["last_scan"] = engine.last_scan or None
-    report["next_scan"] = (engine.last_scan + config.scan_interval_hours * 3600) if engine.last_scan else None
+    report["next_scan"] = next_working(max(engine.last_scan + config.scan_interval_hours * 3600, time.time())) \
+        if engine.last_scan else None
     return report
 
 

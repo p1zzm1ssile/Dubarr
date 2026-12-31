@@ -3,7 +3,7 @@ import datetime
 import pytest
 
 import utils.config as config
-from core.engine import in_window
+from core.engine import in_window, next_working, working_hours
 from services.connections import webhook_paths
 from utils import languages
 from utils.paths import inside, to_local, to_remote
@@ -43,6 +43,30 @@ def test_time_window():
     assert in_window(1, 7, at(1)) and in_window(1, 7, at(6)) and not in_window(1, 7, at(7))
     # Across midnight
     assert in_window(22, 6, at(23)) and in_window(22, 6, at(2)) and not in_window(22, 6, at(12))
+
+
+def test_working_days(monkeypatch):
+    # 2027-01-01 is a Friday
+    at = lambda day, h: datetime.datetime(2027, 1, day, h)
+    weekend = config.DAYS["Saturday and Sunday"]
+    assert in_window(0, 0, at(2, 13), weekend) and not in_window(0, 0, at(1, 13), weekend)
+    assert in_window(1, 7, at(3, 2), weekend) and not in_window(1, 7, at(4, 2), weekend)
+    # Hours past midnight belong to the night they start
+    nights = config.DAYS["Friday and Saturday nights"]
+    assert in_window(22, 6, at(1, 23), nights) and in_window(22, 6, at(2, 5), nights)
+    assert in_window(22, 6, at(3, 5), nights) and not in_window(22, 6, at(3, 23), nights)
+    assert not in_window(22, 6, at(1, 5), nights)  # Thursday night
+
+    monkeypatch.setattr(config, "active_from", 1)
+    monkeypatch.setattr(config, "active_until", 7)
+    monkeypatch.setattr(config, "active_days", "Monday to Friday")
+    assert working_hours(at(1, 3)) and not working_hours(at(2, 3))
+    # From Friday afternoon the next working hour is Monday at 1
+    assert next_working(at(1, 15).timestamp()) == at(4, 1).timestamp()
+    inside = at(4, 3).replace(minute=20).timestamp()
+    assert next_working(inside) == inside
+    monkeypatch.setattr(config, "active_days", "Not a choice")  # falls back to every day
+    assert working_hours(at(2, 3))
 
 
 def test_webhook_paths():

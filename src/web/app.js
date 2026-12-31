@@ -723,9 +723,10 @@ async function showDashboard(selected) {
     scan.addEventListener("click", () => act("/api/scan", {}, scan));
     const last = h && h.last_scan ? `Last scan ${ago(h.last_scan)}` : "Not scanned yet";
     const next = h && h.next_scan ? ` · next ${until(h.next_scan)}` : "";
-    const mode = h && h.report_only ? "Report only: nothing is changed unless you apply it"
-      : h && !h.in_window ? "Changing files by itself, during the hours set in Settings (outside them now)"
-      : "Changing files by itself";
+    const resting = h && !h.in_window ? ". Outside the hours set in Settings > General, so scheduled scans and changes wait for them" : "";
+    const mode = (h && h.report_only ? "Report only: nothing is changed unless you apply it"
+      : h && !h.in_window ? "Changing files by itself, during the hours set in Settings"
+      : "Changing files by itself") + resting;
     activity.replaceChildren(el("div", { class: "toolbar", style: "margin:0" },
       el("div", {}, el("strong", { text: "Idle" }), el("div", { class: "muted small", text: `${last}${next}. ${mode}.` })),
       el("span", { class: "spacer" }), scan));

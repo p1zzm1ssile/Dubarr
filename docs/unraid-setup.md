@@ -62,7 +62,7 @@ Before turning *Report only* off:
 1. **Let a scan finish in Report only**, and look at how much *Will be changed* covers. That's roughly how much will pass through the recycle folders.
 2. **Set a size limit:** Settings > General > *Most space originals may take (GB)*. Past it, the oldest originals are emptied first, whatever their age. As one disk can hold most of the recycle folder, choose less than the free space on your fullest disk.
 3. **Keep fewer days for the first pass**, e.g. 1 or 2, and put it back to 7 once the backlog is done.
-4. **Spread it out:** *Only change files from / Until* (e.g. 1 to 7 overnight), *Most files changed at a time*, and one library at a time from the Dashboard all slow the pass down to what your disks and free space can take.
+4. **Spread it out:** *Only work from / Until* (e.g. 1 to 7 overnight, and *On* to pick the days), *Most files changed at a time*, and one library at a time from the Dashboard all slow the pass down to what your disks and free space can take.
 5. **Check a few films** after the first batch (play them, look at the tracks) before relying on it.
 
 If the recycle folders do get too big, go to **History > Empty recycle folder now**. Choose *Every original* or *Older than N days*. It starts straight away, even while a scan or a batch of changes is running, and the log says how much it freed. Changing the days or the size limit in Settings also empties what they no longer keep straight away, and every daily run is logged, even when there's nothing to empty.

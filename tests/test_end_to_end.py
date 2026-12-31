@@ -685,3 +685,16 @@ def test_how_many_have_something_to_do_for_each_choice(library, engine):
     engine.scan()
     assert engine.to_apply(only="files") == 0 and engine.to_apply(only="tracks") == 1
     assert engine.to_apply([film]) == 1
+
+
+def test_no_scheduled_scan_outside_the_hours(library, engine, monkeypatch):
+    hour = time.localtime().tm_hour
+    monkeypatch.setattr(config, "active_from", (hour + 1) % 24)
+    monkeypatch.setattr(config, "active_until", (hour + 2) % 24)
+    monkeypatch.setattr(config, "detect_in_background", False)
+    make_video(str(library / "x.mkv"), audio=("eng", "ita"))
+    engine.tick()
+    assert engine.last_scan == 0
+    monkeypatch.setattr(config, "active_until", (hour + 1) % 24)  # the same hour twice: any time
+    engine.tick()
+    assert engine.last_scan

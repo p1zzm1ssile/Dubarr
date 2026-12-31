@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.0
+
+- **Set when Dubarr works.** Settings > General > *Only work from / Until* now covers everything Dubarr does by itself: scheduled scans, changing files, Replace on the No audio list and removing subtitle files Bazarr didn't download. Before, only changing files kept to those hours, and scans and Replace ran at any time. A new *On* setting picks the days: every day, Monday to Friday, Saturday and Sunday, Sunday to Thursday nights or Friday and Saturday nights. Hours that run past midnight count from the day they start, so 22 to 6 on Friday and Saturday nights runs from Friday 22:00 to Sunday 6:00. Anything you start with a button still works at any hour, and new files Radarr and Sonarr send are still read straight away, but only changed within the hours. The Dashboard says when it's outside them, and *next scan* shows when the next one will really start. Language detection keeps its own hours in Settings > Language detection.
+
 ## 0.9.9
 
 - **Plex and Emby are told about changes.** New Settings > Plex and Settings > Emby tabs. After Dubarr changes a file, it asks Plex to scan the folder the file is in (once per folder, so a season counts once) and then to Analyze the file itself, since a scan doesn't always re-read the tracks of a file changed under the same name. It tells Emby the file changed, as it already did for Jellyfin. The new audio and subtitle tracks then show up straight away. Before, Plex kept showing the old tracks until its next library scan, and *Refresh metadata* doesn't read them again (#46). Each has a Folder mapping for when it sees your files under another folder. Plex's Test connection says which of Dubarr's libraries no Plex library holds, and if a changed file isn't in any Plex library, Dubarr says so once as a pop-up.
