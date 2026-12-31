@@ -6,6 +6,7 @@ One SQLite file in CONFIG_DIR. Five tables:
   runs       each batch of changes, so a whole batch can be undone at once
   guesses    the language detected for untagged tracks, kept as suggestions
   auto_tags  files tagged from a guess, and whether their tracks wait for you to check them
+  pending_tags  tags you saved that haven't been written yet, so a restart doesn't lose them
 """
 
 import json
@@ -77,6 +78,13 @@ CREATE TABLE IF NOT EXISTS auto_tags (
     tagged_at REAL NOT NULL,
     confidence REAL          -- how sure the least sure guess was, 0 to 1
 );
+
+CREATE TABLE IF NOT EXISTS pending_tags (
+    path TEXT PRIMARY KEY,
+    tags TEXT NOT NULL,      -- {track index: language}, as JSON
+    files TEXT NOT NULL,     -- {subtitle file beside it: language}, as JSON
+    asked_at REAL NOT NULL
+);
 """
 
 RESTORABLE = "done"
@@ -108,6 +116,10 @@ class Store:
                     sure = [int(n) for n in re.findall(r"(\d+)% sure", row["message"])]
                     confidence = min(sure) / 100 if sure else (0 if row["held"] else 1)
                     self._db.execute("UPDATE auto_tags SET confidence = ? WHERE path = ?", (confidence, row["path"]))
+            # Added in 0.10.1: how many times Detect again has asked about a track, so each try hears another part
+            columns = {r["name"] for r in self._db.execute("PRAGMA table_info(guesses)").fetchall()}
+            if "attempts" not in columns:
+                self._db.execute("ALTER TABLE guesses ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
 
     def _all(self, sql, args=()):
         with self._lock:
@@ -252,14 +264,35 @@ class Store:
 
     # Guesses and automatic tags
 
-    def save_guess(self, path, idx, size, mtime, language="", confidence=0.0, by="", error=""):
+    def save_guess(self, path, idx, size, mtime, language="", confidence=0.0, by="", error="", attempts=0):
         self._run(
-            """INSERT INTO guesses (path, idx, size, mtime, language, confidence, by, error, checked_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """INSERT INTO guesses (path, idx, size, mtime, language, confidence, by, error, checked_at, attempts)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(path, idx) DO UPDATE SET size=excluded.size, mtime=excluded.mtime,
                  language=excluded.language, confidence=excluded.confidence, by=excluded.by,
-                 error=excluded.error, checked_at=excluded.checked_at""",
-            (path, idx, size, mtime, language, confidence, by, error, time.time()))
+                 error=excluded.error, checked_at=excluded.checked_at, attempts=excluded.attempts""",
+            (path, idx, size, mtime, language, confidence, by, error, time.time(), attempts))
+
+    # Tags you saved, waiting to be written
+
+    def add_pending_tags(self, path, tags, files):
+        """Saved for a file, on top of any still waiting for it (a later choice for the same track wins)."""
+        with self._lock:
+            row = self._one("SELECT * FROM pending_tags WHERE path = ?", (path,))
+            if row:
+                tags = {**json.loads(row["tags"]), **{str(k): v for k, v in tags.items()}}
+                files = {**json.loads(row["files"]), **files}
+            self._run("""INSERT INTO pending_tags (path, tags, files, asked_at) VALUES (?, ?, ?, ?)
+                         ON CONFLICT(path) DO UPDATE SET tags=excluded.tags, files=excluded.files""",
+                      (path, json.dumps({str(k): v for k, v in tags.items()}), json.dumps(files), time.time()))
+
+    def pending_tags(self):
+        """[(path, {index: language}, {file: language})], oldest first."""
+        return [(r["path"], json.loads(r["tags"]), json.loads(r["files"]))
+                for r in self._all("SELECT * FROM pending_tags ORDER BY asked_at, rowid")]
+
+    def drop_pending_tags(self, path):
+        self._run("DELETE FROM pending_tags WHERE path = ?", (path,))
 
     def guesses(self, path, size, mtime):
         """{track index: guess} made for the file as it is now, failed ones included (with an error)."""

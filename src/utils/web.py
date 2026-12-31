@@ -8,6 +8,7 @@ import json
 import os
 import posixpath
 import re
+import threading
 import time
 import zipfile
 from collections import deque
@@ -68,6 +69,7 @@ STATUSES = {
 
 engine = None  # set by serve()
 _clash_cache = (0.0, [])  # Bazarr's language profiles change rarely, so they're checked every 10 minutes
+_clash_checking = threading.Lock()  # one check at a time, in the background, so the Dashboard never waits for Bazarr
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -436,8 +438,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(200, {"ok": True, "message": "Nothing to change"})
                     busy = engine.busy()
                     engine.save_tags(file, tags, files)
-                    return self.send(200, {"ok": True, "message": "Saving once the current job is done" if busy
-                                           else "Saved"})
+                    return self.send(200, {"ok": True, "message": "Saved. Kept safe and written between files of "
+                                           "the current job" if busy else "Saved"})
                 if path == "/api/accept":
                     try:
                         minimum = int(data.get("minimum", 0))
@@ -462,6 +464,28 @@ class Handler(BaseHTTPRequestHandler):
                     engine.background(engine.accept_guesses, minimum, library, wait=True)
                     return self.send(200, {"ok": True, "message": f"Tagging {files} file(s) with suggestions at least "
                                            f"{minimum}% sure. They show under History as they're done"})
+                if path == "/api/redetect":
+                    try:
+                        below = int(data.get("below", 100))
+                    except (TypeError, ValueError):
+                        raise ValueError("below must be a percentage")
+                    if not 1 <= below <= 101:
+                        raise ValueError("Pick a level from 1% to 100%")
+                    library = data.get("library") or None
+                    if library and library not in [lib["path"] for lib in config.library_list]:
+                        raise ValueError("That library isn't set up in Dubarr")
+                    status = data.get("status") or None
+                    if not (detection.audio_enabled() or detection.subtitles_enabled()):
+                        raise ValueError("Language detection is off. Turn it on in Settings > Language detection")
+                    todo = engine.redetectable(below, library, status)
+                    if not todo:
+                        return self.send(200, {"ok": True, "message": f"Every track that can be detected already has a "
+                                               f"suggestion at least {min(below, 100)}% sure. Blu-ray picture subtitles "
+                                               "can't be read: check those by eye"})
+                    tracks = sum(len(i) for _, i in todo)
+                    engine.background(engine.redetect, below, library, status, wait=True)
+                    return self.send(200, {"ok": True, "message": f"Detecting {tracks} track(s) in {len(todo)} file(s) "
+                                           "again. Suggestions update as it goes"})
                 if path == "/api/looks-right":
                     engine.background(engine.looks_right, data.get("path", ""), wait=True)
                     return self.send(200, {"ok": True, "message": "Thanks. Dubarr changes it like any other file"})
@@ -558,14 +582,23 @@ def dashboard():
 
 
 def bazarr_clashes():
+    """From the last check. A check that's due runs in the background: a busy Bazarr used to hold up the whole
+    Dashboard, and every refresh asked again, until the browser had no connections left and every page froze."""
+    if time.time() - _clash_cache[0] > 600 and _clash_checking.acquire(blocking=False):
+        threading.Thread(target=_check_clashes, daemon=True).start()
+    return [{"profile": p, "languages": langs} for p, langs in _clash_cache[1]]
+
+
+def _check_clashes():
     global _clash_cache
-    if time.time() - _clash_cache[0] > 600:
+    try:
         try:
             clashes = engine.bazarr_clashes()
-        except ServiceError:
+        except Exception:
             clashes = _clash_cache[1]
         _clash_cache = (time.time(), clashes)
-    return [{"profile": p, "languages": langs} for p, langs in _clash_cache[1]]
+    finally:
+        _clash_checking.release()
 
 
 def files(query):
@@ -583,6 +616,7 @@ def files(query):
                                          library=library)
     out = []
     sources = engine.subtitle_sources() if rows else None
+    waiting = engine.waiting_tags() if rows else {}
     for r in rows:
         info = r["info"] or {}
         out.append({
@@ -596,7 +630,8 @@ def files(query):
             "add_files": [f["path"] for f in (r["plan"] or {}).get("add_files", [])],
             "can_add": (r["plan"] or {}).get("can_add", []),
             "not_replaced": engine.not_replaced(r["path"]) if r["status"] == plans.NO_AUDIO else None,
-            "saving": engine.saving(r["path"]),
+            "saving": engine.saving(r["path"]) or ("Waiting to save the tags" if r["path"] in waiting else None),
+            "pending": waiting.get(r["path"]),
             "guesses": {i: {"language": g["language"], "name": name(g["language"]), "by": g["by"],
                             "confidence": round(g["confidence"], 2), "sure": g["confidence"] >= detection.CONFIDENT}
                         for i, g in engine.guesses(r).items()},

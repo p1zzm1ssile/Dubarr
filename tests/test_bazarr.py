@@ -282,3 +282,41 @@ def test_slow_pages_get_smaller(monkeypatch):
     monkeypatch.setattr(requests, "request", request)
     assert len(Bazarr(_bazarr_cfg()).subtitle_sources()) == 300
     assert asked[:5] == [250, 250, 125, 125, 62]
+
+
+def test_the_web_ui_never_waits_for_bazarrs_history():
+    """Fetching a big history took minutes, and the Dashboard list waited for it. Now it's fetched in the
+    background, and a copy a little past its time still does for decisions while a fresh one comes."""
+    import threading
+    import time as clock
+    from types import SimpleNamespace
+    from services import connections
+    from services.connections import Bazarr
+    bazarr = Bazarr(SimpleNamespace(bazarr_url="http://bazarr", bazarr_api_key="k", bazarr_paths=[],
+                                    request_timeout=5))
+    go = threading.Event()
+    calls = []
+
+    def slow():
+        calls.append(1)
+        go.wait(5)
+        return {"/a.srt": "opensubtitles"}
+
+    bazarr._history_sources = slow
+    started = clock.time()
+    assert bazarr.subtitle_sources(block=False) is None
+    assert clock.time() - started < 1
+    go.set()
+    for _ in range(100):
+        if bazarr.subtitle_sources(block=False):
+            break
+        clock.sleep(0.02)
+    assert bazarr.subtitle_sources(block=False) == {"/a.srt": "opensubtitles"}
+    # Past its time, but not by much: given straight away, with a fresh copy fetched beside
+    loaded, value = bazarr._lists["history"]
+    bazarr._lists["history"] = (loaded - connections.CACHE_SECONDS - 1, value)
+    go.clear()
+    started = clock.time()
+    assert bazarr.subtitle_sources() == {"/a.srt": "opensubtitles"}
+    assert clock.time() - started < 1
+    go.set()
