@@ -153,8 +153,11 @@ def verify(original: MediaInfo, new: MediaInfo, plan: Plan):
                 raise RemuxError("The subtitle files didn't go into the new file as planned")
             got = got[:len(expected)]
         if expected != got:
-            raise RemuxError(f"The new file's {kind} tracks aren't what was planned "
-                             f"(expected {len(expected)}, found {len(got)})")
+            if len(expected) != len(got):
+                raise RemuxError(f"The new file's {kind} tracks aren't what was planned "
+                                 f"(expected {len(expected)}, found {len(got)})")
+            differ = [f"{e[2]} {e[1]} became {g[2]} {g[1]}" for e, g in zip(expected, got) if e != g]
+            raise RemuxError(f"The new file's {kind} tracks aren't what was planned ({'; '.join(differ)})")
 
     if original.duration and new.duration:
         allowed = max(2.0, original.duration * 0.005)
@@ -163,12 +166,45 @@ def verify(original: MediaInfo, new: MediaInfo, plan: Plan):
 
     if new.size <= 0:
         raise RemuxError("The new file is empty")
-    if plan.saved_bytes:
-        expected_size = original.size - plan.saved_bytes
-        if abs(new.size - expected_size) > max(expected_size * 0.1, 50_000_000):
+    # The size each track takes comes from statistics in the file, which some releases carry over from before
+    # they were re-encoded, so they can be far out. A copy with every planned track and the full length is fine
+    # even if it saved less than they said; only one far smaller than expected, or bigger than the original, isn't
+    expected_size = original.size - (plan.saved_bytes or 0)
+    if new.size > original.size * 1.01 + 5_000_000:
+        raise RemuxError(f"The new file is {new.size:,} bytes, bigger than the original ({original.size:,})")
+    if plan.saved_bytes and expected_size > original.size * 0.2:
+        if new.size < expected_size - max(expected_size * 0.1, 50_000_000):
             raise RemuxError(f"The new file is {new.size:,} bytes, expected about {expected_size:,}")
     elif new.size < original.size * 0.2:
-        raise RemuxError("The new file is far smaller than expected")
+        raise RemuxError(f"The new file is {new.size:,} bytes, far smaller than the original ({original.size:,})")
+
+
+def _same_languages(original: MediaInfo, new: MediaInfo, plan: Plan) -> MediaInfo:
+    """The copy's tracks in the languages the original's read as. Some files carry a track's language twice, in
+    its header and in a tag, and the two disagree; a copy can then read differently from the original, which
+    failed the check every time. Same tracks, same codecs, only the language read differently: it's set."""
+    if not new.path.lower().endswith(MKV) or plan.add_files:
+        return new
+    kept = set(plan.keep)
+    changes = {}
+    for kind in ("audio", "subtitle"):
+        before = [t for t in original.of(kind) if t.index in kept]
+        after = new.of(kind)
+        if len(before) != len(after):
+            return new
+        for b, a in zip(before, after):
+            if b.codec != a.codec:
+                return new
+            if b.language != a.language and b.language != "und":
+                changes[a.index] = b.language
+    if not changes:
+        return new
+    from core import tagging  # tagging uses this module
+    try:
+        tagging.tag_mkv(new, changes)
+        return probe(new.path)
+    except (tagging.TagError, ProbeError, RemuxError):
+        return new
 
 
 def remux(info: MediaInfo, plan: Plan, timeout: int = 6 * 3600) -> MediaInfo:
@@ -195,6 +231,7 @@ def remux(info: MediaInfo, plan: Plan, timeout: int = 6 * 3600) -> MediaInfo:
             new = probe(target)
         except ProbeError as e:
             raise RemuxError(f"Couldn't read the new file: {e}")
+        new = _same_languages(info, new, plan)
         verify(info, new, plan)
         return new
     except BaseException:

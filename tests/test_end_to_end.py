@@ -698,3 +698,19 @@ def test_no_scheduled_scan_outside_the_hours(library, engine, monkeypatch):
     monkeypatch.setattr(config, "active_until", (hour + 1) % 24)  # the same hour twice: any time
     engine.tick()
     assert engine.last_scan
+
+
+
+@needs_tools
+def test_a_language_that_reads_differently_in_the_copy_is_set(library):
+    """When the copy's track reads in another language than the original's did (same tracks, same codecs), which
+    failed the check on every pass, the copy gets the language the original read as."""
+    from core.plan import Plan
+    from core.remux import _same_languages
+    copy = make_video(str(library / "copy.mkv"), audio=("und",))
+    new = probe(copy)
+    original = probe(copy)
+    original.tracks[1].language = "eng"  # how the original read
+    fixed = _same_languages(original, new, Plan("change", "", keep=[0, 1]))
+    assert [t.language for t in fixed.of("audio")] == ["eng"]
+    assert tracks(copy, "audio") == ["eng"]

@@ -1490,8 +1490,19 @@ class Engine:
             logger.error(f"Couldn't tag {path}: {reason}. The original is untouched")
             raise e if isinstance(e, tagging.TagError) else tagging.TagError(reason)
 
-        logger.log("ACTION", f"{message} in {path}")
         self.check_file(library, path, reread=True)
+        # Read back, so a tag that didn't take is said, not logged as done and asked for again and again
+        after = self.store.file(path)
+        now = {t["index"]: t["language"] for t in ((after or {}).get("info") or {}).get("tracks", [])}
+        missed = [i for i, code in wanted.items() if now.get(i) not in (None, code)]
+        if missed:
+            if guesses:
+                self.store.release(path)
+            reason = (f"The tag was written, but the file still reads {', '.join(f'track {i} as {name(now[i])}' for i in missed)}. "
+                      "Something else in the file overrides it")
+            logger.error(f"Couldn't tag {path}: {reason}")
+            raise tagging.TagError(reason)
+        logger.log("ACTION", f"{message} in {path}")
         self.notify(path)
         return message
 
