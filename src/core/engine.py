@@ -194,6 +194,7 @@ class Engine:
         self.last_subtitles = 0.0
         self.last_detect = 0.0
         self.last_replace = 0.0
+        self.last_links = 0.0  # when the hardlinked list was last looked at for files whose torrent has gone
         self._detecting = threading.Lock()  # background detection only reads files, so it runs beside jobs
         self._yield = 0         # jobs you started waiting for automatic tagging to finish its file: it holds off
         self._notices = []      # files to tell Radarr, Sonarr, Bazarr and Jellyfin about, outside the job
@@ -480,7 +481,8 @@ class Engine:
             if minimum and saving is not None and saving < minimum and not allow_small and not plan.add_files:
                 status, waiting = TOO_SMALL, f"Saves less than the {size(minimum)} set, so it's left for now"
             elif st.st_nlink > 1 and not config.process_hardlinked:
-                status, waiting = SEEDING, "Waiting: the file is hardlinked, probably still seeding"
+                status, waiting = SEEDING, ("Waiting: the file is hardlinked, probably still seeding, or left in "
+                                            "the downloads folder after the torrent was removed")
             if waiting:
                 message = f"{plan.message}. {waiting}"
                 # The video has to wait, but subtitle files beside it can go now: deleting one costs nothing
@@ -735,10 +737,12 @@ class Engine:
             self.last_apply = time.time()
             if status == NOT_BAZARR:
                 statuses = [NOT_BAZARR]
+            elif status == SEEDING and force:
+                statuses = [SEEDING]  # Change all anyway, on the hardlinked list
             else:
                 statuses = [plans.CHANGE] + ([SEEDING] if config.process_hardlinked else [])
                 if paths and force:
-                    statuses += [TOO_SMALL, NOT_BAZARR]  # chosen by hand, so worth it
+                    statuses += [TOO_SMALL, NOT_BAZARR, SEEDING]  # chosen by hand, so worth it
             if paths:
                 rows = [r for r in (self.store.file(p) for p in paths) if r and r["status"] in statuses and not r["ignored"]]
             else:
@@ -847,7 +851,7 @@ class Engine:
                 return None
             plan = Plan(plans.CHANGE, "", remove_files=others)
         else:
-            allowed = (status == plans.CHANGE or (status == SEEDING and config.process_hardlinked)
+            allowed = (status == plans.CHANGE or (status == SEEDING and (config.process_hardlinked or by_hand))
                        or (status == NOT_BAZARR and by_hand))
             if not allowed:
                 self.check_file(library, path)
@@ -1735,6 +1739,22 @@ class Engine:
     def recycle_summary(self):
         return swap.in_recycle(self.store)
 
+    def check_links(self):
+        """Files waiting because they're hardlinked are looked at every 10 minutes, at any hour, so one whose
+        torrent was removed moves to Will be changed straight away instead of at the next full scan, which can be
+        a day off. Only the link count is read; a file is only read again once it has a single link."""
+        _, rows = self.store.files(statuses=[SEEDING], limit=1_000_000)
+        free = []
+        for row in rows:
+            try:
+                if os.stat(row["path"]).st_nlink <= 1:
+                    free.append(row["path"])
+            except OSError:
+                free.append(row["path"])  # gone or moved: the scan takes it off the list
+        if free:
+            logger.info(f"{len(free)} hardlinked file(s) aren't linked any more, so they can be changed")
+            self.scan("links", free)
+
     def purge_soon(self, keep_days=None, why="settings changed"):
         """Empty the recycle folder in its own thread, straight away."""
         threading.Thread(target=self.purge, args=(keep_days, why), daemon=True).start()
@@ -1957,6 +1977,14 @@ class Engine:
             self.daily_summary(now)
         except Exception as e:
             logger.error(f"Couldn't send the daily summary: {e}")
+        if now - self.last_links >= APPLY_EVERY_SECONDS and not self.busy():
+            self.last_links = now
+            try:
+                self.check_links()
+            except Busy:
+                pass
+            except Exception as e:
+                logger.error(f"Couldn't look at the hardlinked files again: {e}")
         if self.busy() or not working_hours():
             return
         try:

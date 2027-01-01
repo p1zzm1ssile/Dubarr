@@ -113,9 +113,11 @@ function every(ms, fn) {
   }, ms);
 }
 
-function flash(node, ok, message) {
+function flash(node, ok, message, fade) {
   node.className = `result ${ok ? "ok" : "bad"}`;
   node.textContent = (ok ? "✓ " : "✗ ") + message;
+  clearTimeout(node._fade);
+  if (fade) node._fade = setTimeout(() => { node.textContent = ""; }, fade);
 }
 
 // ---------- Header ----------
@@ -181,7 +183,7 @@ const STATUS_STYLE = {
 const STATUS_HELP = {
   change: "These have audio or subtitles in languages you don't keep. Apply them here, or turn off Report only in Settings and Dubarr does it by itself.",
   not_bazarr: "Subtitle files beside films and episodes that Bazarr didn't download, such as ones that came with the download. Remove them here, or choose Remove them by themselves in Settings > Bazarr. They go to the recycle folder, so you can restore them from History.",
-  seeding: "Hardlinked files, usually still seeding in your torrent client. Dubarr waits until seeding stops, so the film isn't stored twice.",
+  seeding: "Hardlinked files: another copy of the same file exists, usually a torrent still seeding, or a download left behind after the torrent was removed. Dubarr waits, so the film isn't stored twice, and looks again every 10 minutes. Delete the other copy, or press Change anyway.",
   no_wanted_audio: "None of the audio is in a language you keep, so Dubarr leaves these alone. Replace them in Radarr or Sonarr if you want them in your language.",
   unknown_audio: "At least one audio track has no language tag, so Dubarr can't tell what it is and leaves the file alone. Press Listen & tag to hear it and set its language; the tag is written into the file, so it won't come back here.",
   unknown_subtitles: "Nothing to remove, but a subtitle track has no language tag, or a subtitle file beside the film doesn't say its language in its name. Press Listen & tag to read a few lines (or see stills, for Blu-ray picture subtitles) and choose the language, so Dubarr knows whether to keep it. A file is renamed to say it, e.g. Film.en.srt.",
@@ -593,11 +595,12 @@ async function showDashboard(selected) {
     if (button) button.disabled = true;
     try {
       const r = await post(path, body);
-      flash(listResult, true, r.message || "Done");
+      // Fades after 20 seconds, so an old "Dubarr is busy: Scanning" doesn't stay up once it's idle
+      flash(listResult, true, r.message || "Done", 20000);
       if (done) done();
       setTimeout(refresh, 800);
     } catch (e) {
-      flash(listResult, false, e.message);
+      flash(listResult, false, e.message, 20000);
     } finally {
       if (button) button.disabled = false;
     }
@@ -624,6 +627,15 @@ async function showDashboard(selected) {
           });
           actions.push(d);
         }
+      }
+      if (f.status === "seeding" && !f.ignored) {
+        const b = el("button", { type: "button", text: "Change anyway",
+          title: "Change it although it's hardlinked. The other copy stays, so the film takes space twice until that copy is deleted" });
+        b.addEventListener("click", () => {
+          if (!confirm(`Change ${name} although it's hardlinked? The other copy (in your downloads folder, or seeding) keeps the old version, so it takes space twice until that copy is deleted.`)) return;
+          act("/api/apply", { paths: [f.path] }, b);
+        });
+        actions.push(b);
       }
       if (["change", "too_small", "not_bazarr"].includes(f.status) && !f.ignored) {
         const b = el("button", { type: "button", text: f.status === "not_bazarr" ? "Remove" : "Apply" });
@@ -817,7 +829,7 @@ async function showDashboard(selected) {
     librarySelect.replaceChildren(el("option", { value: "", text: "All libraries", selected: !library }),
       ...paths.map((p) => el("option", { value: p, text: p, selected: p === library })));
     currentCount = current.files;
-    applyAll.hidden = !["change", "not_bazarr", "no_audio"].includes(status) || !current.files;
+    applyAll.hidden = !["change", "not_bazarr", "no_audio", "seeding"].includes(status) || !current.files;
     applyWhat.hidden = status !== "change" || !current.files;
     labelApplyAll();
     labelAccept();
@@ -825,8 +837,8 @@ async function showDashboard(selected) {
   }
 
   function labelApplyAll() {
-    const verb = status === "not_bazarr" ? "Remove" : status === "no_audio" ? "Replace" : "Apply";
-    applyAll.textContent = library ? `${verb} all in ${library}` : `${verb} all ${currentCount}`;
+    const verb = status === "not_bazarr" ? "Remove" : status === "no_audio" ? "Replace" : status === "seeding" ? "Change" : "Apply";
+    applyAll.textContent = (library ? `${verb} all in ${library}` : `${verb} all ${currentCount}`) + (status === "seeding" ? " anyway" : "");
   }
 
   applyAll.addEventListener("click", () => {
@@ -838,7 +850,9 @@ async function showDashboard(selected) {
     }
     const only = status === "change" ? applyWhat.value || null : null;
     const removing = only === "files" ? "the unwanted subtitle files beside" : only === "tracks" ? "the unwanted tracks inside" : "the unwanted tracks and subtitle files from";
-    const question = status === "not_bazarr"
+    const question = status === "seeding"
+      ? `Change ${what} although they're hardlinked? The other copies (seeding, or left in your downloads folder) keep the old version, so each film takes space twice until its other copy is deleted. Originals go to the recycle folder.`
+      : status === "not_bazarr"
       ? `Remove the subtitle files Bazarr didn't download from ${what} now? They go to the recycle folder, so you can restore them from History.`
       : `Remove ${removing} ${what} now? Originals go to the recycle folder, so you can restore them from History.`;
     if (!confirm(question)) return;

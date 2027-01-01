@@ -53,7 +53,7 @@ SECURITY_HEADERS = {
 STATUSES = {
     plans.CHANGE: "Will be changed",
     NOT_BAZARR: "Subtitles not from Bazarr",
-    SEEDING: "Waiting for seeding to stop",
+    SEEDING: "Hardlinked (seeding)",
     TOO_SMALL: "Not worth rewriting",
     plans.NO_WANTED_AUDIO: "No wanted audio",
     AUTO_TAGGED: "Tagged automatically",
@@ -348,7 +348,7 @@ class Handler(BaseHTTPRequestHandler):
                     library = data.get("library") or None
                     if library and library not in [lib["path"] for lib in config.library_list]:
                         raise ValueError("That library isn't set up in Dubarr")
-                    status = NOT_BAZARR if data.get("status") == NOT_BAZARR else None
+                    status = data.get("status") if data.get("status") in (NOT_BAZARR, SEEDING) else None
                     only = data.get("only") or None
                     if only not in (None, "files", "tracks"):
                         raise ValueError('only must be "files" or "tracks"')
@@ -421,7 +421,8 @@ class Handler(BaseHTTPRequestHandler):
                     engine.stop()
                     return self.send(200, {"ok": True, "message": "Stopping after the current file"})
                 if path == "/api/recheck":
-                    engine.background(engine.scan, "manual", [data.get("path", "")])
+                    # Waits its turn behind a running job instead of saying Dubarr is busy
+                    engine.background(engine.scan, "manual", [data.get("path", "")], wait=True)
                     return self.send(200, {"ok": True})
                 if path == "/api/tag":
                     tags = data.get("tags") or {}
