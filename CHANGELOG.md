@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.3
+
+- **Hardlinked files move on as soon as they're free.** Files waiting because they're hardlinked used to be looked at again only by the next full scan, which can be a day away when scans keep to working hours, so a file whose torrent had long been removed still showed as seeding. Now Dubarr checks their link count every 10 minutes, at any hour, and moves a file that has just one link to *Will be changed* straight away. The list is now called *Hardlinked (seeding)*, and it explains that the other copy can also be a download left behind after the torrent was removed.
+- **Change anyway.** Each row on that list has a *Change anyway* button, and the list has *Change all anyway*, for when you know the other copy is a leftover you don't need. Both ask first, since the other copy keeps the old version and takes space until you delete it.
+- **Re-check waits its turn.** Pressing Re-check during a scan now queues it instead of saying "Dubarr is busy: Scanning", and messages beside the list's buttons clear after 20 seconds, so an old "busy" doesn't stay up once Dubarr is idle.
+
 ## 0.10.2
 
 - **Tags now stick on every MKV.** Some files carry a second LANGUAGE tag for a track, saying "und", besides the language in the track's header. Dubarr, ffprobe and Jellyfin read that tag over the header, so tagging the track, by hand, with Use suggestions, Accept all or automatically, changed only the header: the track still read as unknown, came straight back on the untagged list and was tagged again and again (Chuck and Heroes were tagged every 10 minutes). Dubarr now sets that tag to the new language too, keeping the rest of the file's tags. It also reads every tag back after writing it: one that didn't take is shown as an error on the file, not logged as done.

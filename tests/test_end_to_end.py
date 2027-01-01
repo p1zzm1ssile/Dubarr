@@ -137,6 +137,30 @@ def test_hardlinked_files_wait(library, engine, tmp_path):
     assert engine.store.file(film)["status"] == plans.CHANGE
 
 
+def test_hardlinked_files_are_looked_at_again_without_a_full_scan(library, engine, tmp_path):
+    film = make_video(str(library / "y.mkv"), audio=("eng", "ita"))
+    os.link(film, tmp_path / "left-in-downloads.mkv")
+    engine.scan()
+    assert engine.store.file(film)["status"] == SEEDING
+    engine.check_links()
+    assert engine.store.file(film)["status"] == SEEDING
+    os.remove(tmp_path / "left-in-downloads.mkv")  # the torrent was removed
+    engine.check_links()
+    assert engine.store.file(film)["status"] == plans.CHANGE
+
+
+def test_change_anyway(library, engine, tmp_path):
+    films = [make_video(str(library / f"z{n}.mkv"), audio=("eng", "ita")) for n in range(2)]
+    for n, film in enumerate(films):
+        os.link(film, tmp_path / f"copy{n}.mkv")
+    engine.scan()
+    engine.apply("manual", [films[0]], force=True)  # Change anyway on one row
+    assert tracks(films[0], "audio") == ["eng"]
+    assert tracks(films[1], "audio") == ["eng", "ita"]
+    engine.apply("manual", force=True, status=SEEDING)  # Change all anyway
+    assert tracks(films[1], "audio") == ["eng"]
+
+
 def test_zero_days_deletes_the_original(library, engine, monkeypatch):
     monkeypatch.setattr(config, "recycle_days", 0)
     film = make_video(str(library / "x.mkv"), audio=("eng", "ita"))
